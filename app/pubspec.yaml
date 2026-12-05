@@ -1,0 +1,17 @@
+name: padel_coach
+description: Padel wrist trainer companion app
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.3.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  universal_ble: ^3.4.1
+  path_provider: ^2.1.0
+  share_plus: ^11.0.0
+
+flutter:
+  uses-material-design: true

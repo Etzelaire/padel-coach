@@ -1,0 +1,444 @@
+// Padel Wrist - firmware for M5StickS3 + M5Stack 6-Axis IMU Unit (MPU6886, U095)
+// Arduino libraries: M5Unified (plus the BLE library that comes with the board package)
+// Works with the "Padel Wrist" phone app over Bluetooth.
+// Front button: click = zero (arm flat and level, palm down, wrist straight).
+
+#include <M5Unified.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLE2902.h>
+
+#define SERVICE_UUID "7a1c0001-5b2e-4c1a-9d3f-2f6b8a4e1c10"
+#define DATA_UUID    "7a1c0002-5b2e-4c1a-9d3f-2f6b8a4e1c10"
+#define CMD_UUID     "7a1c0003-5b2e-4c1a-9d3f-2f6b8a4e1c10"
+
+// Axis maps. Wanted on BOTH sensors: X to the fingers, Y to the left of a
+// palm-down arm, Z out of the skin. 1,2,3 = sensor x,y,z; minus = reversed.
+const int MAIN_MAP[3] = {2, -1, 3};
+const int HAND_MAP[3] = {1, 2, 3};
+
+const uint8_t HAND_ADDR = 0x68;
+const uint32_t I2C_HZ = 400000;
+const unsigned long SAMPLE_US = 5000;               // 200 per second
+const int RING = 256, PRE = 120, POST = 80, COUNT = PRE + POST;
+
+struct Quat { float w, x, y, z; };
+struct Sensor {
+  float a[3] = {0, 0, 1}, g[3] = {0, 0, 0}, bias[3] = {0, 0, 0};
+  Quat q = {1, 0, 0, 0};
+};
+// flex, dev, rot (0.1 deg), pronation, forearm speed, hand speed (deg/s),
+// acceleration (0.01 g), forearm elevation (0.1 deg)
+struct Sample { int16_t v[8]; bool clip; };
+
+Sensor forearm, hand;
+Quat zeroRel = {1, 0, 0, 0};
+float zeroRoll = 0;
+bool zeroed = false, sensorError = false;
+
+// settings sent by the app
+bool leftHanded = false, shadowMode = false;
+float impactJerk = 3.0f;
+uint8_t fbWhat = 3, fbWhen = 2;                     // 1 mistakes, 2 good / 0 off, 1 during, 2 after
+int16_t tFlex = 0, tDev = 0, tRot = 0, tSnap = 0;
+uint8_t tolFlex = 15, tolDev = 15, tolRot = 20, tolSnap = 50, checkMask = 0;
+
+Sample ring[RING], capture[COUNT];
+uint32_t sampleNo = 0, contactNo = 0, lastSwing = 0, lockUntil = 0;
+bool pending = false;
+float shadowPeak = 0;
+uint32_t shadowPeakNo = 0;
+float lastA[3] = {0, 0, 1};
+uint16_t swingId = 0;
+int txIndex = -2;                                   // -2 idle, -1 header, 0.. samples
+uint8_t header[10];
+
+unsigned long nextSample = 0, lastUs = 0, lastLive = 0, lastRaw = 0, lastTx = 0,
+              lastWarn = 0, lastDraw = 0;
+bool wasInRange = false;
+
+BLECharacteristic *dataChar = nullptr;
+volatile bool connected = false;
+uint8_t cmdBuf[20];
+volatile int cmdLen = 0;
+
+// ---------- Bluetooth ----------
+class ServerEvents : public BLEServerCallbacks {
+  void onConnect(BLEServer *s) { connected = true; }
+  void onDisconnect(BLEServer *s) { connected = false; s->getAdvertising()->start(); }
+};
+class CommandEvents : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *c) {
+    auto v = c->getValue();
+    if (cmdLen != 0) return;
+    int n = v.length() > 20 ? 20 : v.length();
+    for (int i = 0; i < n; i++) cmdBuf[i] = v[i];
+    cmdLen = n;
+  }
+};
+
+void send(uint8_t *data, int len) {
+  if (!connected) return;
+  dataChar->setValue(data, len);
+  dataChar->notify();
+}
+
+void put16(uint8_t *p, int v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; }
+int get16(const uint8_t *p) { return (int16_t)(p[0] | (p[1] << 8)); }
+
+void startBluetooth() {
+  BLEDevice::init("PadelWrist");
+  BLEServer *server = BLEDevice::createServer();
+  server->setCallbacks(new ServerEvents());
+  BLEService *service = server->createService(SERVICE_UUID);
+  dataChar = service->createCharacteristic(DATA_UUID, BLECharacteristic::PROPERTY_NOTIFY);
+  dataChar->addDescriptor(new BLE2902());
+  BLECharacteristic *cmd = service->createCharacteristic(CMD_UUID, BLECharacteristic::PROPERTY_WRITE);
+  cmd->setCallbacks(new CommandEvents());
+  service->start();
+  server->getAdvertising()->start();
+}
+
+// ---------- sensors ----------
+void remap(const float in[3], const int map[3], float out[3]) {
+  for (int i = 0; i < 3; i++) {
+    int axis = abs(map[i]) - 1;
+    out[i] = map[i] > 0 ? in[axis] : -in[axis];
+  }
+}
+
+void readMain() {
+  M5.Imu.update();
+  auto d = M5.Imu.getImuData();
+  float a[3] = {d.accel.x, d.accel.y, d.accel.z};
+  float g[3] = {d.gyro.x, d.gyro.y, d.gyro.z};
+  remap(a, MAIN_MAP, forearm.a);
+  remap(g, MAIN_MAP, forearm.g);
+  for (int i = 0; i < 3; i++) forearm.g[i] -= forearm.bias[i];
+}
+
+bool readHand() {
+  uint8_t b[14];
+  if (!M5.Ex_I2C.readRegister(HAND_ADDR, 0x3B, b, 14, I2C_HZ)) return false;
+  float a[3], g[3];
+  for (int i = 0; i < 3; i++) {
+    a[i] = (int16_t)((b[2 * i] << 8) | b[2 * i + 1]) / 2048.0f;     // +/-16 g
+    g[i] = (int16_t)((b[8 + 2 * i] << 8) | b[9 + 2 * i]) / 16.4f;   // +/-2000 deg/s
+  }
+  remap(a, HAND_MAP, hand.a);
+  remap(g, HAND_MAP, hand.g);
+  for (int i = 0; i < 3; i++) hand.g[i] -= hand.bias[i];
+  return true;
+}
+
+bool startHand() {
+  M5.Ex_I2C.begin();
+  delay(100);
+  if (!M5.Ex_I2C.writeRegister8(HAND_ADDR, 0x6B, 0x80, I2C_HZ)) return false;
+  delay(100);
+  M5.Ex_I2C.writeRegister8(HAND_ADDR, 0x6B, 0x01, I2C_HZ);
+  M5.Ex_I2C.writeRegister8(HAND_ADDR, 0x1B, 0x18, I2C_HZ);
+  M5.Ex_I2C.writeRegister8(HAND_ADDR, 0x1C, 0x18, I2C_HZ);
+  delay(100);
+  return readHand();
+}
+
+void measureBias() {
+  float s1[3] = {0, 0, 0}, s2[3] = {0, 0, 0};
+  for (int n = 0; n < 300; n++) {
+    readMain();
+    readHand();
+    for (int i = 0; i < 3; i++) { s1[i] += forearm.g[i]; s2[i] += hand.g[i]; }
+    delay(5);
+  }
+  for (int i = 0; i < 3; i++) { forearm.bias[i] = s1[i] / 300; hand.bias[i] = s2[i] / 300; }
+}
+
+// ---------- orientation ----------
+Quat conj(Quat q) { return {q.w, -q.x, -q.y, -q.z}; }
+Quat mul(Quat a, Quat b) {
+  return { a.w*b.w - a.x*b.x - a.y*b.y - a.z*b.z,
+           a.w*b.x + a.x*b.w + a.y*b.z - a.z*b.y,
+           a.w*b.y - a.x*b.z + a.y*b.w + a.z*b.x,
+           a.w*b.z + a.x*b.y - a.y*b.x + a.z*b.w };
+}
+Quat fromAccel(const float a[3]) {
+  float r = atan2f(a[1], a[2]);
+  float p = atan2f(-a[0], sqrtf(a[1]*a[1] + a[2]*a[2]));
+  float cr = cosf(r/2), sr = sinf(r/2), cp = cosf(p/2), sp = sinf(p/2);
+  return {cr*cp, sr*cp, cr*sp, -sr*sp};
+}
+float length3(const float v[3]) { return sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]); }
+
+void fuse(Sensor &s, float dt) {
+  Quat q = s.q;
+  float gx = s.g[0] * DEG_TO_RAD, gy = s.g[1] * DEG_TO_RAD, gz = s.g[2] * DEG_TO_RAD;
+  float n = length3(s.a);
+  if (n > 0.85f && n < 1.15f) {                     // gravity correction when calm
+    float ax = s.a[0]/n, ay = s.a[1]/n, az = s.a[2]/n;
+    float vx = 2*(q.x*q.z - q.w*q.y);
+    float vy = 2*(q.w*q.x + q.y*q.z);
+    float vz = q.w*q.w - q.x*q.x - q.y*q.y + q.z*q.z;
+    gx += ay*vz - az*vy;
+    gy += az*vx - ax*vz;
+    gz += ax*vy - ay*vx;
+  }
+  Quat d = mul(q, {0, gx, gy, gz});
+  q.w += 0.5f*d.w*dt;  q.x += 0.5f*d.x*dt;
+  q.y += 0.5f*d.y*dt;  q.z += 0.5f*d.z*dt;
+  float m = sqrtf(q.w*q.w + q.x*q.x + q.y*q.y + q.z*q.z);
+  s.q = {q.w/m, q.x/m, q.y/m, q.z/m};
+}
+
+float forearmRoll() {
+  Quat q = forearm.q;
+  return atan2f(2*(q.w*q.x + q.y*q.z), 1 - 2*(q.x*q.x + q.y*q.y)) * RAD_TO_DEG;
+}
+float forearmElevation() {
+  Quat q = forearm.q;
+  float s = 2*(q.x*q.z - q.w*q.y);
+  if (s > 1) s = 1;
+  if (s < -1) s = -1;
+  return asinf(s) * RAD_TO_DEG;
+}
+
+Sample makeSample() {
+  float side = leftHanded ? -1 : 1;
+  Quat d = mul(conj(zeroRel), mul(conj(forearm.q), hand.q));
+  if (d.w < 0) d = {-d.w, -d.x, -d.y, -d.z};
+  float m = sqrtf(d.x*d.x + d.y*d.y + d.z*d.z);
+  float k = (m > 1e-6f) ? 2*atan2f(m, d.w)/m * RAD_TO_DEG : 0;
+  float rot = forearmRoll() - zeroRoll;
+  if (rot > 180) rot -= 360;
+  if (rot < -180) rot += 360;
+
+  Sample s;
+  s.v[0] = d.y * k * 10;                            // + flexion
+  s.v[1] = side * d.z * k * 10;                     // + radial deviation
+  s.v[2] = -side * rot * 10;                        // + pronation
+  s.v[3] = -side * forearm.g[0];                    // pronation speed
+  s.v[4] = length3(forearm.g);
+  s.v[5] = length3(hand.g);
+  s.v[6] = length3(hand.a) * 100;
+  s.v[7] = forearmElevation() * 10;
+  s.clip = length3(forearm.a) > 7.9f || length3(hand.a) > 15.8f;
+  for (int i = 0; i < 3; i++)
+    if (fabsf(forearm.g[i]) > 1980 || fabsf(hand.g[i]) > 1980) s.clip = true;
+  return s;
+}
+
+void doZero() {
+  forearm.q = fromAccel(forearm.a);
+  hand.q = fromAccel(hand.a);
+  zeroRel = mul(conj(forearm.q), hand.q);
+  zeroRoll = forearmRoll();
+  zeroed = true;
+  M5.Speaker.tone(1500, 150);
+}
+
+// ---------- commands from the app ----------
+void handleCommand() {
+  int n = cmdLen;
+  if (n == 0) return;
+  uint8_t *c = cmdBuf;
+  if (c[0] == 'Z') doZero();
+  else if (c[0] == 'H' && n >= 2) leftHanded = c[1] != 0;
+  else if (c[0] == 'C' && n >= 3) { shadowMode = c[1] != 0; impactJerk = c[2] / 10.0f; }
+  else if (c[0] == 'F' && n >= 3) { fbWhat = c[1]; fbWhen = c[2]; }
+  else if (c[0] == 'T' && n >= 14) {
+    tFlex = get16(c + 1); tDev = get16(c + 3); tRot = get16(c + 5); tSnap = get16(c + 7);
+    tolFlex = c[9]; tolDev = c[10]; tolRot = c[11]; tolSnap = c[12]; checkMask = c[13];
+  } else if (c[0] == 'B') M5.Speaker.tone(2200, 150);
+  cmdLen = 0;
+}
+
+// ---------- feedback ----------
+uint8_t positionMistakes(const Sample &s) {
+  uint8_t bad = 0;
+  if ((checkMask & 1) && abs(s.v[0] / 10 - tFlex) > tolFlex) bad |= 1;
+  if ((checkMask & 2) && abs(s.v[1] / 10 - tDev) > tolDev) bad |= 2;
+  if ((checkMask & 4) && abs(s.v[2] / 10 - tRot) > tolRot) bad |= 4;
+  return bad;
+}
+
+void mistakeTone(uint8_t bad) {
+  if (bad & 1)      M5.Speaker.tone(600, 200);      // bending
+  else if (bad & 2) M5.Speaker.tone(850, 200);      // side to side
+  else if (bad & 4) M5.Speaker.tone(1100, 200);     // rotation
+  else if (bad & 8) M5.Speaker.tone(350, 450);      // snap timing
+}
+
+void duringFeedback(const Sample &s) {
+  if (fbWhen != 1 || !zeroed || (checkMask & 7) == 0 || s.v[4] < 40) return;
+  uint8_t bad = positionMistakes(s);
+  if (bad && (fbWhat & 1) && millis() - lastWarn > 500) { mistakeTone(bad); lastWarn = millis(); }
+  if (!bad && !wasInRange && (fbWhat & 2)) M5.Speaker.tone(2200, 80);
+  wasInRange = !bad;
+}
+
+// ---------- swings ----------
+void finishSwing() {
+  uint32_t start = contactNo - PRE;
+  bool clipped = false;
+  for (int i = 0; i < COUNT; i++) {
+    capture[i] = ring[(start + i) % RING];
+    clipped = clipped || capture[i].clip;
+  }
+  int peak = 0, snapMs = 0;
+  for (int i = PRE - 50; i < PRE + 36; i++)
+    if (capture[i].v[3] > peak) { peak = capture[i].v[3]; snapMs = (i - PRE) * 5; }
+
+  uint8_t verdict = 255;                            // not judged
+  if (zeroed && checkMask) {
+    verdict = positionMistakes(capture[PRE]);
+    if ((checkMask & 8) && abs(snapMs - tSnap) > tolSnap) verdict |= 8;
+  }
+  if (fbWhen == 2 && verdict != 255) {
+    if (verdict == 0 && (fbWhat & 2)) M5.Speaker.tone(2200, 200);
+    if (verdict != 0 && (fbWhat & 1)) mistakeTone(verdict);
+  }
+
+  swingId++;
+  uint8_t flags = (clipped ? 1 : 0) | (shadowMode ? 2 : 0) |
+                  (abs(capture[PRE].v[7]) > 700 ? 4 : 0);   // arm near vertical
+  header[0] = 2;
+  put16(header + 1, swingId);
+  header[3] = COUNT;
+  header[4] = PRE;
+  header[5] = flags;
+  put16(header + 6, snapMs);
+  header[8] = verdict;
+  txIndex = connected ? -1 : -2;
+  lockUntil = millis() + 800;
+}
+
+void detectSwing(const Sample &s) {
+  float jerk = 0;
+  for (int i = 0; i < 3; i++) {
+    float d = forearm.a[i] - lastA[i];
+    jerk += d * d;
+    lastA[i] = forearm.a[i];
+  }
+  float speed = s.v[4];
+  if (speed > 250) lastSwing = sampleNo;
+
+  if (pending) {
+    if (sampleNo - contactNo >= (uint32_t)POST) { pending = false; finishSwing(); }
+    return;
+  }
+  if (txIndex != -2 || millis() < lockUntil || sampleNo < (uint32_t)RING) return;
+
+  if (!shadowMode) {                                // contact = sudden shock
+    if (sampleNo - lastSwing < 30 && sqrtf(jerk) > impactJerk) { contactNo = sampleNo; pending = true; }
+  } else {                                          // practice swing: fastest moment
+    if (speed > shadowPeak) { shadowPeak = speed; shadowPeakNo = sampleNo; }
+    if (shadowPeak > 350 && speed < 0.6f * shadowPeak && sampleNo - shadowPeakNo > 6) {
+      if (sampleNo - shadowPeakNo < (uint32_t)POST) { contactNo = shadowPeakNo; pending = true; }
+      shadowPeak = 0;
+    } else if (speed < 100) shadowPeak = 0;
+  }
+}
+
+void transmit() {
+  if (txIndex == -2 || millis() - lastTx < 10) return;
+  lastTx = millis();
+  if (!connected) { txIndex = -2; return; }
+  if (txIndex == -1) send(header, 9);
+  else if (txIndex < COUNT) {
+    uint8_t p[18];
+    p[0] = 3;
+    p[1] = txIndex;
+    for (int i = 0; i < 8; i++) put16(p + 2 + 2 * i, capture[txIndex].v[i]);
+    send(p, 18);
+  } else {
+    uint8_t p[3] = {4, 0, 0};
+    put16(p + 1, swingId);
+    send(p, 3);
+    txIndex = -2;
+    return;
+  }
+  txIndex++;
+}
+
+void sendLive(const Sample &s) {
+  if (txIndex != -2) return;
+  if (millis() - lastLive >= 100) {
+    lastLive = millis();
+    uint8_t p[9];
+    p[0] = 1;
+    put16(p + 1, s.v[0]);
+    put16(p + 3, s.v[1]);
+    put16(p + 5, s.v[2]);
+    p[7] = M5.Power.getBatteryLevel();
+    p[8] = (zeroed ? 1 : 0) | (sensorError ? 2 : 0);
+    send(p, 9);
+  } else if (millis() - lastRaw >= 500) {           // for checking sensor direction
+    lastRaw = millis();
+    uint8_t p[13];
+    p[0] = 5;
+    for (int i = 0; i < 3; i++) {
+      put16(p + 1 + 2 * i, forearm.a[i] * 100);
+      put16(p + 7 + 2 * i, hand.a[i] * 100);
+    }
+    send(p, 13);
+  }
+}
+
+// ---------- main ----------
+void setup() {
+  auto cfg = M5.config();
+  M5.begin(cfg);
+  M5.Power.setExtOutput(true);                      // power the hand sensor
+  M5.Speaker.setVolume(160);
+  M5.Display.setTextSize(2);
+  M5.Display.println("Keep still...");
+  if (!startHand()) {
+    M5.Display.println("Hand sensor\nnot found");
+    while (true) delay(1000);
+  }
+  measureBias();
+  readMain();
+  readHand();
+  forearm.q = fromAccel(forearm.a);
+  hand.q = fromAccel(hand.a);
+  startBluetooth();
+  M5.Display.fillScreen(TFT_BLACK);
+  M5.Speaker.tone(1500, 150);
+  nextSample = lastUs = micros();
+}
+
+void loop() {
+  M5.update();
+  handleCommand();
+  if (M5.BtnA.wasClicked()) doZero();
+  transmit();
+
+  unsigned long us = micros();
+  if ((long)(us - nextSample) < 0) return;
+  nextSample = us + SAMPLE_US;
+  float dt = (us - lastUs) * 1e-6f;
+  if (dt > 0.05f) dt = 0.05f;
+  lastUs = us;
+
+  readMain();
+  sensorError = !readHand();
+  fuse(forearm, dt);
+  if (!sensorError) fuse(hand, dt);
+  Sample s = makeSample();
+  ring[sampleNo % RING] = s;
+  if (!sensorError) {
+    duringFeedback(s);
+    detectSwing(s);
+  }
+  sendLive(s);
+  sampleNo++;
+
+  if (!pending && s.v[4] < 60 && millis() - lastDraw > 500) {
+    lastDraw = millis();
+    M5.Display.setCursor(0, 8);
+    M5.Display.printf("%s\n%s\n\nSwings %u\nBatt %d%%  \n",
+        connected ? "Phone OK   " : "No phone   ",
+        sensorError ? "CHECK CABLE" : (zeroed ? "Zeroed     " : "Click: zero"),
+        swingId, (int)M5.Power.getBatteryLevel());
+  }
+}

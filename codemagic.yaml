@@ -1,0 +1,55 @@
+workflows:
+  android:
+    name: Android APK
+    working_directory: app
+    max_build_duration: 60
+    environment:
+      flutter: stable
+    scripts:
+      - name: Create Android project files
+        script: |
+          flutter create --platforms=android --org com.padelcoach --project-name padel_coach .
+          rm -rf test
+          python3 tool/patch_platforms.py android
+      - name: Get packages
+        script: flutter pub get
+      - name: Build APK
+        script: flutter build apk --release
+    artifacts:
+      - $CM_BUILD_DIR/app/build/app/outputs/flutter-apk/app-release.apk
+
+  ios:
+    name: iPhone (TestFlight)
+    working_directory: app
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      # must match the name of the API key you add in Codemagic
+      app_store_connect: padel_asc_key
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.padelcoach.padelCoach
+    scripts:
+      - name: Create iOS project files
+        script: |
+          flutter create --platforms=ios --org com.padelcoach --project-name padel_coach .
+          rm -rf test
+          python3 tool/patch_platforms.py ios
+      - name: Get packages
+        script: flutter pub get
+      - name: Set up signing
+        script: xcode-project use-profiles
+      - name: Build IPA
+        script: |
+          flutter build ipa --release \
+            --build-number=$PROJECT_BUILD_NUMBER \
+            --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - $CM_BUILD_DIR/app/build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
