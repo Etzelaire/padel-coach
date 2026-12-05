@@ -197,6 +197,25 @@ void fuse(Sensor &s, float dt) {
   s.q = {q.w/m, q.x/m, q.y/m, q.z/m};
 }
 
+// While a sensor is resting its gyro is only noise and zero offset. Keep adjusting the zero
+// offset and ignore the gyro, otherwise the angles creep slowly even when nothing moves.
+unsigned int stillF = 0, stillH = 0;
+void holdStill(Sensor &s, unsigned int &count) {
+  float n = length3(s.g);
+  float acc = length3(s.a);
+  if (n < 4.0f && acc > 0.9f && acc < 1.1f) {
+    if (count < 1000) count++;
+  } else {
+    count = 0;
+  }
+  if (count > 60) {                                    // about 0.3 s of rest
+    for (int i = 0; i < 3; i++) {
+      s.bias[i] += s.g[i] * 0.02f;
+      s.g[i] = 0;
+    }
+  }
+}
+
 float forearmRoll() {
   Quat q = forearm.q;
   return atan2f(2*(q.w*q.x + q.y*q.z), 1 - 2*(q.x*q.x + q.y*q.y)) * RAD_TO_DEG;
@@ -606,6 +625,8 @@ void loop() {
 
   readMain();
   sensorError = !readHand();
+  holdStill(forearm, stillF);      // no drift while resting, and the gyro zero keeps adjusting
+  if (!sensorError) holdStill(hand, stillH);
   fuse(forearm, dt);
   if (!sensorError) fuse(hand, dt);
   Sample s = makeSample();
