@@ -1,0 +1,21 @@
+# Runs the database and the server together. Only the server is reachable (from this
+# machine, port 3000); the database is not exposed at all.
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - mongo
+    environment:
+      MONGODB_URI: mongodb://mongo:27017/padelcoach
+      JWT_SECRET: ${JWT_SECRET}
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
+volumes:
+  mongo-data:
