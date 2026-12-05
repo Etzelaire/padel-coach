@@ -29,7 +29,7 @@ class PhaseTable extends StatelessWidget {
       columnWidths: const {0: FlexColumnWidth(2.4)},
       children: [
         const TableRow(children: [
-          Text('Moment'), Text('Flex'), Text('Radial'), Text('Pron.'), Text('Hand'),
+          Text('Moment'), Text('Bend'), Text('Side'), Text('Twist'), Text('Hand'),
         ]),
         for (final p in pts)
           TableRow(children: [
@@ -157,7 +157,7 @@ String buildReport(AppState app, List<Swing> mine) {
   }
   if (app.last != null && app.lastSamples.isNotEmpty) {
     b.writeln('');
-    b.writeln('Last swing (flex, radial, pronation in degrees):');
+    b.writeln('Last swing (bend, side tilt, twist in degrees):');
     for (final p in phasePoints(app.lastSamples, app.lastContact)) {
       b.writeln('- ${p.name}: ${p.flex.round()}, ${p.dev.round()}, ${p.rot.round()}');
     }
@@ -342,9 +342,9 @@ class ReferencePage extends StatelessWidget {
               title: Text(strokeName(k)),
               subtitle: Text(t == null
                   ? 'Empty'
-                  : 'flex ${t.flex.round()}±${t.tolFlex.round()}, '
-                      'radial ${t.dev.round()}±${t.tolDev.round()}, '
-                      'pronation ${t.rot.round()}±${t.tolRot.round()}, '
+                  : 'bend ${t.flex.round()}±${t.tolFlex.round()}, '
+                      'side ${t.dev.round()}±${t.tolDev.round()}, '
+                      'twist ${t.rot.round()}±${t.tolRot.round()}, '
                       'snap ${t.snap.round()}±${t.tolSnap.round()} ms'),
             );
           }),
@@ -392,7 +392,7 @@ const placeholders = [
   Placeholder0(
     '3D hand and forearm model',
     'A moving 3D hand that copies the wrist during a swing, with target zones shown on it.',
-    'The angle data for every swing is already saved (flexion, radial deviation, pronation, every 5 ms).',
+    'The angle data for every swing is already saved (bend, side tilt, twist, every 5 ms).',
     ['A 3D hand and forearm model file', 'A 3D drawing screen that follows the saved angles'],
   ),
   Placeholder0(
@@ -500,15 +500,15 @@ class AboutPage extends StatelessWidget {
         Text('Angles are measured between a sensor on the back of the hand and a sensor on '
             'the forearm, after you press Zero with the arm flat and the wrist straight.'),
         SizedBox(height: 12),
-        Text('Flexion: bending the wrist toward the palm. Radial deviation: bending toward '
-            'the thumb. Pronation: turning the palm down or inward.'),
+        Text('Bend: bending the wrist toward the palm. Side tilt: bending toward '
+            'the thumb. Twist: turning the palm down or inward.'),
         SizedBox(height: 12),
         Text('Limits: this is a prototype. The angles have not been checked against a '
             'reference system, so do not treat them as exact. They drift over time, so zero '
             'often. The hand sensor reads up to 16 g, which hard hits can exceed, and the '
             'swing is then marked as clipped.'),
         SizedBox(height: 12),
-        Text('Pronation is unreliable when the arm points nearly straight up. Focus metrics '
+        Text('Twist is unreliable when the arm points nearly straight up. Focus metrics '
             'per stroke are starting suggestions, not validated coaching rules.'),
         SizedBox(height: 12),
         Text('Use initials only and get consent before saving a child’s data.'),

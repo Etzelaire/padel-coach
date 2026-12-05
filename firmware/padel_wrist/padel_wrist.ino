@@ -513,7 +513,7 @@ void drawStatus() {
     snprintf(left, sizeof(left), "CHECK:");
     if (resultVerdict & 1) strcat(left, " BEND");
     if (resultVerdict & 2) strcat(left, " SIDE");
-    if (resultVerdict & 4) strcat(left, " ROT");
+    if (resultVerdict & 4) strcat(left, " TWIST");
     if (resultVerdict & 8) strcat(left, " TIME");
   } else if (fresh) {
     snprintf(left, sizeof(left), "SWING RECORDED");
@@ -542,9 +542,9 @@ void drawScreen(const Sample &s) {
     drawCard(COL_BRAND, "ZERO THE SENSORS", "Arm flat, palm down", "Wrist straight",
              "Press the front button");
   } else {
-    drawBar(28, "FLEX", s.v[0] / 10.0f, (checkMask & 1) != 0, tFlex, tolFlex, COL_FLEX);
-    drawBar(53, "RADIAL", s.v[1] / 10.0f, (checkMask & 2) != 0, tDev, tolDev, COL_DEV);
-    drawBar(78, "PRON", s.v[2] / 10.0f, (checkMask & 4) != 0, tRot, tolRot, COL_ROT);
+    drawBar(28, "BEND", s.v[0] / 10.0f, (checkMask & 1) != 0, tFlex, tolFlex, COL_FLEX);
+    drawBar(53, "SIDE", s.v[1] / 10.0f, (checkMask & 2) != 0, tDev, tolDev, COL_DEV);
+    drawBar(78, "TWIST", s.v[2] / 10.0f, (checkMask & 4) != 0, tRot, tolRot, COL_ROT);
   }
   drawStatus();
   screen.pushSprite(0, 0);

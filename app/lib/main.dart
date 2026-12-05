@@ -279,9 +279,9 @@ class PracticePage extends StatelessWidget {
       Text(d.sensorError ? 'Check the hand sensor cable' : d.status),
       const SizedBox(height: 12),
       Row(children: [
-        angle('Flexion', d.flex, Colors.orange),
-        angle('Radial', d.dev, Colors.greenAccent),
-        angle('Pronation', d.rot, Colors.lightBlueAccent),
+        angle('Bend', d.flex, Colors.orange),
+        angle('Side tilt', d.dev, Colors.greenAccent),
+        angle('Twist', d.rot, Colors.lightBlueAccent),
       ]),
       OutlinedButton(
         onPressed: d.connected ? app.zero : null,
@@ -403,8 +403,8 @@ class PracticePage extends StatelessWidget {
     final t = app.store.targets[key] ?? Target();
     final values = [t.flex, t.dev, t.rot, t.snap, t.tolFlex, t.tolDev, t.tolRot, t.tolSnap];
     const labels = [
-      'Flexion', 'Radial deviation', 'Pronation', 'Snap ms',
-      'Flexion range ±', 'Deviation range ±', 'Pronation range ±', 'Snap range ± ms',
+      'Bend', 'Side tilt', 'Twist', 'Snap ms',
+      'Bend range ±', 'Side tilt range ±', 'Twist range ±', 'Snap range ± ms',
     ];
     final fields = [
       for (final v in values) TextEditingController(text: v.round().toString())
