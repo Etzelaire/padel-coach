@@ -4,12 +4,40 @@ import 'dart:io';
 import 'dart:math';
 import 'package:path_provider/path_provider.dart';
 
-const strokes = [
+const sports = ['padel', 'tennis'];
+const sportLabel = {'padel': 'Padel', 'tennis': 'Tennis'};
+
+const padelStrokes = [
   'Serve', 'Forehand drive', 'Backhand drive', 'Forehand volley', 'Backhand volley',
   'Forehand lob', 'Backhand lob', 'Bandeja', 'Vibora', 'Flat smash', 'Kick smash (x3/x4)',
   'Rulo', 'Gancho', 'Bajada', 'Chiquita', 'Drop shot', 'Back wall forehand',
   'Back wall backhand', 'Double wall', 'Contrapared',
 ];
+
+const tennisStrokes = [
+  'Serve (flat)', 'Serve (slice)', 'Serve (kick)', 'Forehand', 'Backhand one-handed',
+  'Backhand two-handed', 'Forehand slice', 'Backhand slice', 'Forehand volley',
+  'Backhand volley', 'Half volley', 'Drop shot', 'Lob', 'Overhead smash', 'Return of serve',
+];
+
+List<String> strokesFor(String sport) => sport == 'tennis' ? tennisStrokes : padelStrokes;
+
+/// Padel strokes keep their plain name, so data saved before tennis was added still
+/// matches. Tennis strokes are saved as "tennis:<name>".
+String strokeKey(String sport, String name) => sport == 'padel' ? name : '$sport:$name';
+String strokeName(String key) {
+  final i = key.indexOf(':');
+  return i < 0 ? key : key.substring(i + 1);
+}
+
+String sportOf(String key) {
+  final i = key.indexOf(':');
+  return i < 0 ? 'padel' : key.substring(0, i);
+}
+
+List<String> strokeKeys(String sport) => [
+      for (final n in strokesFor(sport)) strokeKey(sport, n),
+    ];
 
 /// key, label, unit
 const metricInfo = [
@@ -33,6 +61,30 @@ const metricInfo = [
   ['impactG', 'Peak shock near contact', 'g'],
 ];
 
+String metricLabel(String key) {
+  for (final m in metricInfo) {
+    if (m[0] == key) return m[1];
+  }
+  return key;
+}
+
+/// Starting suggestions for what to watch per stroke. Not validated: edit to taste.
+List<String> focusFor(String key) {
+  final n = strokeName(key).toLowerCase();
+  if (n.contains('volley')) return ['flexRange', 'devRange', 'swingMs'];
+  if (n.contains('serve') || n.contains('smash')) {
+    return ['peakPronation', 'peakHand', 'peakHandMs'];
+  }
+  if (n.contains('vibora') || n.contains('bandeja')) {
+    return ['snapMs', 'rotRange', 'peakHand'];
+  }
+  if (n.contains('drop') || n.contains('chiquita')) {
+    return ['flexRange', 'speedAtContact', 'swingMs'];
+  }
+  if (n.contains('lob')) return ['flexAt', 'rotAt', 'forwardMs'];
+  return ['flexAt', 'devAt', 'rotAt'];
+}
+
 /// One 5 ms sample. Order matches the device.
 class Sample {
   final double flex, dev, rot, proSpeed, forearmSpeed, handSpeed, accel, elevation;
@@ -55,6 +107,34 @@ SwingShape findPhases(List<Sample> s, int c) {
     end++;
   }
   return SwingShape(onset, c, end);
+}
+
+class PhasePoint {
+  final String name;
+  final int ms; // from contact
+  final double flex, dev, rot, handSpeed;
+  const PhasePoint(this.name, this.ms, this.flex, this.dev, this.rot, this.handSpeed);
+}
+
+/// Angles at fixed moments of the swing. "Swing start" is where the forearm starts
+/// moving fast; the other points are measured from it and from contact.
+List<PhasePoint> phasePoints(List<Sample> s, int c) {
+  if (s.isEmpty) return [];
+  final p = findPhases(s, c);
+  PhasePoint at(String name, int i) {
+    final k = i < 0 ? 0 : (i > s.length - 1 ? s.length - 1 : i);
+    final e = s[k];
+    return PhasePoint(name, (k - c) * 5, e.flex, e.dev, e.rot, e.handSpeed);
+  }
+
+  return [
+    at('Ready', p.onset - 20),
+    at('Swing start', p.onset),
+    at('Mid forward swing', (p.onset + c) ~/ 2),
+    at('Contact', c),
+    at('+50 ms', c + 10),
+    at('Finish', p.end),
+  ];
 }
 
 Map<String, double> computeMetrics(List<Sample> s, int c, int snapMs) {
@@ -175,11 +255,62 @@ class Swing {
       );
 }
 
+class Drill {
+  final String id, sport, stroke, title, goal; // stroke is a stroke key
+  final int reps;
+  final bool custom;
+  const Drill({
+    required this.id,
+    required this.sport,
+    required this.stroke,
+    required this.title,
+    required this.goal,
+    required this.reps,
+    this.custom = false,
+  });
+  Map<String, dynamic> toJson() => {
+        'id': id, 'sport': sport, 'stroke': stroke, 'title': title, 'goal': goal,
+        'reps': reps,
+      };
+  static Drill fromJson(Map<String, dynamic> j) => Drill(
+        id: j['id'] as String, sport: j['sport'] as String, stroke: j['stroke'] as String,
+        title: j['title'] as String, goal: j['goal'] as String, reps: j['reps'] as int,
+        custom: true,
+      );
+}
+
+/// Starting templates. Swings are judged against the player's own target (or the
+/// professional reference) for the stroke, so record one first.
+const drillTemplates = [
+  Drill(id: 'pd1', sport: 'padel', stroke: 'Bandeja', title: 'Bandeja: steady wrist',
+      goal: 'Keep flexion and pronation inside the target at contact.', reps: 10),
+  Drill(id: 'pd2', sport: 'padel', stroke: 'Vibora', title: 'Vibora: snap timing',
+      goal: 'Land the snap inside the timing range.', reps: 10),
+  Drill(id: 'pd3', sport: 'padel', stroke: 'Forehand volley', title: 'Volley: firm wrist',
+      goal: 'Keep wrist movement small and inside the target.', reps: 15),
+  Drill(id: 'pd4', sport: 'padel', stroke: 'Flat smash', title: 'Smash: repeat the contact',
+      goal: 'Repeat the same wrist position at contact.', reps: 10),
+  Drill(id: 'pd5', sport: 'padel', stroke: 'Forehand drive', title: 'Drive: consistency',
+      goal: 'Keep all judged angles inside the target.', reps: 10),
+  Drill(id: 'td1', sport: 'tennis', stroke: 'tennis:Forehand', title: 'Forehand: repeat the contact',
+      goal: 'Keep flexion and deviation inside the target at contact.', reps: 10),
+  Drill(id: 'td2', sport: 'tennis', stroke: 'tennis:Backhand two-handed',
+      title: 'Backhand: consistency', goal: 'Keep all judged angles inside the target.', reps: 10),
+  Drill(id: 'td3', sport: 'tennis', stroke: 'tennis:Serve (flat)', title: 'Serve: pronation',
+      goal: 'Match the pronation and timing target.', reps: 8),
+  Drill(id: 'td4', sport: 'tennis', stroke: 'tennis:Forehand volley', title: 'Volley: firm wrist',
+      goal: 'Keep wrist movement small and inside the target.', reps: 15),
+  Drill(id: 'td5', sport: 'tennis', stroke: 'tennis:Return of serve', title: 'Return: short swing',
+      goal: 'Keep the swing short and the wrist steady.', reps: 10),
+];
+
 class Store {
   final List<Profile> profiles = [];
   final List<Swing> swings = [];
   final Map<String, Target> targets = {}; // "<profileId or pro>|<stroke>"
   final Set<String> usePro = {}; // "<profileId>|<stroke>"
+  final List<Drill> drills = [];
+  String sport = 'padel';
   late Directory _dir;
 
   Future<void> load() async {
@@ -198,6 +329,14 @@ class Store {
         targets[k] = Target.fromJson(v as Map<String, dynamic>);
       });
       usePro.addAll((j['usePro'] as List).cast<String>());
+      final sp = j['sport'];
+      if (sp is String && sports.contains(sp)) sport = sp;
+      final dr = j['drills'];
+      if (dr is List) {
+        for (final d in dr) {
+          drills.add(Drill.fromJson(d as Map<String, dynamic>));
+        }
+      }
     }
     if (profiles.isEmpty) profiles.add(Profile('p1', 'P1', false));
   }
@@ -209,6 +348,8 @@ class Store {
       'swings': swings.map((s) => s.toJson()).toList(),
       'targets': targets.map((k, v) => MapEntry(k, v.toJson())),
       'usePro': usePro.toList(),
+      'sport': sport,
+      'drills': drills.map((d) => d.toJson()).toList(),
     });
     return _queue = _queue.then((_) async {
       final tmp = File('${_dir.path}/data.tmp');

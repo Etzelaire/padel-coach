@@ -40,7 +40,7 @@ codemagic.yaml                         build instructions for Codemagic
   a. Mount: stick on the back of the forearm, IMU on the back of the hand. Keep
      the same position and orientation every session.
   b. App > Practice > Connect.
-  c. App > Sensors: hold the arm in each position. Both lines should read about
+  c. App > More > Sensors and direction check: hold the arm in each position. Both lines should read about
        Flat, palm down        0  0  1
        Fingers straight up    1  0  0
        Handshake, thumb up    0  1  0  (right arm)   0 -1  0  (left arm)
@@ -53,7 +53,7 @@ codemagic.yaml                         build instructions for Codemagic
   f. Check signs: bend the wrist toward the palm (flexion +), toward the thumb
      (radial +), turn the palm further down or inward (pronation +).
   g. Swing without a ball with "Practice swings" on, then hit balls with it off.
-     Adjust ball contact sensitivity on the Sensors tab.
+     Adjust ball contact sensitivity on the More > Sensors screen.
 
 4. TARGETS
   Student target: choose player and stroke, press "Record my target", hit 5 good
@@ -86,3 +86,24 @@ LIMITS
     to transfer, so wait before the next one.
   - Data stays on the phone unless you export it. Use initials and get parental
     consent for children.
+
+
+WHAT THE APP DOES (second version)
+  Sports        Padel and Tennis are switched on the Practice tab. Each sport has its
+                own strokes, targets, reference slots, drills and history.
+  Practice      Live flexion, radial deviation and pronation, zeroing, beeps, targets,
+                swing graph, a table of angles at fixed moments (ready, swing start,
+                mid forward swing, contact, +50 ms, finish) and all metrics.
+  Drills        Starting templates per sport plus your own. A drill counts swings and
+                how many land inside the target.
+  History       Averages and spread, a progress chart for any metric, text report,
+                CSV export.
+  More          Sensors, professional reference library (empty, with a template you
+                can fill and import), phone vibration, limits, and placeholder screens
+                for features not built yet (3D model, video sync, coach dashboard and
+                cloud, PDF reports, stroke recognition, level benchmarks, stick vibration).
+
+NOT YET CHECKED
+  Built only by Codemagic on request; this version has not been built or run yet.
+  Focus metrics and drill templates are starting suggestions, not validated.
+  No professional data is included.

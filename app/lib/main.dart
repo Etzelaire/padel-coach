@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'data.dart';
 import 'device.dart';
+import 'extras.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,12 +27,62 @@ class AppState extends ChangeNotifier {
   List<Sample> lastSamples = [];
   int lastContact = 0;
   String message = '';
+  bool phoneHaptic = true;
+  Drill? drill;
+  int drillDone = 0, drillGood = 0, drillJudged = 0;
 
   AppState(this.store) {
     profile = store.profiles.first;
+    final keys = strokeKeys(store.sport);
+    stroke = keys.contains('Vibora') ? 'Vibora' : keys.first;
     device.addListener(notifyListeners);
     device.onConnected = push;
     device.onSwing = _swing;
+  }
+
+  String get sport => store.sport;
+  List<String> get strokeList => strokeKeys(store.sport);
+
+  void setSport(String s) {
+    if (s == store.sport || recording != null) return;
+    store.sport = s;
+    stroke = strokeKeys(s).first;
+    drill = null;
+    store.save();
+    notifyListeners();
+    push();
+  }
+
+  void startDrill(Drill d) {
+    if (recording != null) return;
+    store.sport = d.sport;
+    stroke = d.stroke;
+    drill = d;
+    drillDone = 0;
+    drillGood = 0;
+    drillJudged = 0;
+    message = 'Drill started: hit ${d.reps} swings';
+    store.save();
+    notifyListeners();
+    push();
+  }
+
+  void stopDrill() {
+    drill = null;
+    message = '';
+    notifyListeners();
+  }
+
+  void addDrill(Drill d) {
+    store.drills.add(d);
+    store.save();
+    notifyListeners();
+  }
+
+  void removeDrill(Drill d) {
+    store.drills.removeWhere((x) => x.id == d.id);
+    store.save();
+    notifyListeners();
   }
 
   String get ownKey => '${profile.id}|$stroke';
@@ -76,6 +128,7 @@ class AppState extends ChangeNotifier {
 
   void startRecording(String kind) => change(() {
         recording = kind;
+        drill = null;
         _recorded.clear();
         message = 'Hit 5 good $stroke swings';
       });
@@ -99,6 +152,28 @@ class AppState extends ChangeNotifier {
     lastContact = r.contact;
     store.swings.add(swing);
     await store.saveSamples(id, r.samples, r.contact);
+
+    final d = drill;
+    if (d != null && recording == null) {
+      drillDone++;
+      if (swing.verdict != 255) drillJudged++;
+      if (swing.verdict == 0) drillGood++;
+      if (drillDone >= d.reps) {
+        message = drillJudged == 0
+            ? 'Drill done: ${d.reps} swings, but no target is set so none were judged'
+            : 'Drill done: $drillGood of $drillJudged judged swings in range';
+        drill = null;
+      } else {
+        message = 'Drill $drillDone of ${d.reps}';
+      }
+    }
+    if (phoneHaptic && swing.verdict != 255) {
+      if (swing.verdict == 0) {
+        HapticFeedback.mediumImpact();
+      } else {
+        HapticFeedback.heavyImpact();
+      }
+    }
 
     var finished = false;
     if (recording != null) {
@@ -152,21 +227,24 @@ class _HomeState extends State<Home> {
     return ListenableBuilder(
       listenable: app,
       builder: (context, _) => Scaffold(
-        appBar: AppBar(title: Text('Padel Wrist · ${app.profile.initials}')),
+        appBar: AppBar(
+            title: Text('${sportLabel[app.sport]} · ${app.profile.initials}')),
         body: [
           PracticePage(app),
-          PlayersPage(app),
+          DrillsPage(app, () => setState(() => tab = 0)),
           HistoryPage(app),
-          SensorPage(app),
+          PlayersPage(app),
+          MorePage(app),
         ][tab],
         bottomNavigationBar: NavigationBar(
           selectedIndex: tab,
           onDestinationSelected: (i) => setState(() => tab = i),
           destinations: const [
             NavigationDestination(icon: Icon(Icons.sports_tennis), label: 'Practice'),
-            NavigationDestination(icon: Icon(Icons.people), label: 'Players'),
+            NavigationDestination(icon: Icon(Icons.checklist), label: 'Drills'),
             NavigationDestination(icon: Icon(Icons.bar_chart), label: 'History'),
-            NavigationDestination(icon: Icon(Icons.sensors), label: 'Sensors'),
+            NavigationDestination(icon: Icon(Icons.people), label: 'Players'),
+            NavigationDestination(icon: Icon(Icons.more_horiz), label: 'More'),
           ],
         ),
       ),
@@ -206,14 +284,29 @@ class PracticePage extends StatelessWidget {
         child: Text(d.zeroed ? 'Zero again' : 'Zero (arm flat, palm down)'),
       ),
       const SizedBox(height: 12),
+      SegmentedButton<String>(
+        segments: [
+          for (final s in sports) ButtonSegment<String>(value: s, label: Text(sportLabel[s]!)),
+        ],
+        selected: {app.sport},
+        onSelectionChanged: app.recording != null ? null : (v) => app.setSport(v.first),
+      ),
       DropdownButton<String>(
         isExpanded: true,
         value: app.stroke,
-        items: [for (final s in strokes) DropdownMenuItem(value: s, child: Text(s))],
+        items: [
+          for (final k in app.strokeList)
+            DropdownMenuItem(value: k, child: Text(strokeName(k))),
+        ],
         onChanged: app.recording != null
             ? null
             : (v) => app.change(() => app.stroke = v!),
       ),
+      Text('Watch: ${focusFor(app.stroke).map(metricLabel).join(', ')} '
+          '(starting suggestion, not validated)'),
+      if (app.drill != null)
+        Text('Drill: ${app.drill!.title} · ${app.drillDone} of ${app.drill!.reps}',
+            style: const TextStyle(fontSize: 18)),
       const Text('Beep on'),
       SegmentedButton<int>(
         segments: const [
@@ -244,8 +337,8 @@ class PracticePage extends StatelessWidget {
       SwitchListTile(
         title: const Text('Use professional reference'),
         subtitle: Text(app.store.targets.containsKey(app.proKey)
-            ? 'Recorded for ${app.stroke}'
-            : 'None recorded for ${app.stroke}'),
+            ? 'Recorded for ${strokeName(app.stroke)}'
+            : 'None recorded for ${strokeName(app.stroke)}'),
         value: app.usingPro,
         onChanged: (v) => app.change(() {
           v ? app.store.usePro.add(app.ownKey) : app.store.usePro.remove(app.ownKey);
@@ -291,6 +384,10 @@ class PracticePage extends StatelessWidget {
               size: Size.infinite,
               painter: SwingPainter(app.lastSamples, app.lastContact)),
         ),
+        const SizedBox(height: 8),
+        const Text('Swing moments (angles in degrees, hand speed in deg/s)'),
+        PhaseTable(app.lastSamples, app.lastContact),
+        const SizedBox(height: 8),
         MetricTable(app.last!.metrics),
       ],
     ]);
@@ -509,10 +606,14 @@ class HistoryPage extends StatelessWidget {
     final judged = mine.where((s) => s.verdict != 255).toList();
     final good = judged.where((s) => s.verdict == 0).length;
     return ListView(padding: const EdgeInsets.all(16), children: [
+      Text('${sportLabel[app.sport]}'),
       DropdownButton<String>(
         isExpanded: true,
         value: app.stroke,
-        items: [for (final s in strokes) DropdownMenuItem(value: s, child: Text(s))],
+        items: [
+          for (final k in app.strokeList)
+            DropdownMenuItem(value: k, child: Text(strokeName(k))),
+        ],
         onChanged: app.recording != null
             ? null
             : (v) => app.change(() => app.stroke = v!),
@@ -527,7 +628,15 @@ class HistoryPage extends StatelessWidget {
           child: const Text('Export all data (CSV)'),
         ),
       ),
+      Builder(
+        builder: (context) => OutlinedButton(
+          onPressed: mine.isEmpty ? null : () => shareText(context, buildReport(app, mine)),
+          child: const Text('Share session report (text)'),
+        ),
+      ),
       if (mine.length > 1) ...[
+        const SizedBox(height: 12),
+        TrendCard(mine.reversed.toList()),
         const SizedBox(height: 12),
         const Text('Average ± spread (smaller spread = more consistent)'),
         for (final m in metricInfo)
