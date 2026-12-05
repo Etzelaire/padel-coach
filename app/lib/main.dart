@@ -111,6 +111,10 @@ class AppState extends ChangeNotifier {
     }
 
     int byte(double v) => v.round().clamp(0, 255).toInt();
+    await device.send([83, sport == 'tennis' ? 1 : 0]); // S
+    final nm = strokeName(stroke);
+    final nameBytes = nm.codeUnits.where((c) => c >= 32 && c < 127).take(18).toList();
+    await device.send([78, ...nameBytes]); // N
     await device.send([72, profile.leftHanded ? 1 : 0]); // H
     await device.send([67, practiceSwings ? 1 : 0, byte(impactG * 10)]); // C
     await device.send([70, feedbackWhat, recording == null ? feedbackWhen : 0]); // F

@@ -1,6 +1,7 @@
 // Padel Wrist - firmware for M5StickS3 + M5Stack 6-Axis IMU Unit (MPU6886, U095)
 // Arduino libraries: M5Unified (plus the BLE library that comes with the board package)
 // Works with the "Padel Wrist" phone app over Bluetooth.
+// Screen: live angles with target bands, zero guide, last swing result.
 // Front button: click = zero (arm flat and level, palm down, wrist straight).
 
 #include <M5Unified.h>
@@ -56,6 +57,12 @@ uint8_t header[10];
 unsigned long nextSample = 0, lastUs = 0, lastLive = 0, lastRaw = 0, lastTx = 0,
               lastWarn = 0, lastDraw = 0;
 bool wasInRange = false;
+
+// shown on the screen
+uint8_t sportId = 255;                              // 0 padel, 1 tennis, 255 not sent yet
+char strokeText[20] = "";
+uint8_t resultVerdict = 255;
+unsigned long resultAt = 0;
 
 BLECharacteristic *dataChar = nullptr;
 volatile bool connected = false;
@@ -248,6 +255,13 @@ void handleCommand() {
   else if (c[0] == 'T' && n >= 14) {
     tFlex = get16(c + 1); tDev = get16(c + 3); tRot = get16(c + 5); tSnap = get16(c + 7);
     tolFlex = c[9]; tolDev = c[10]; tolRot = c[11]; tolSnap = c[12]; checkMask = c[13];
+  } else if (c[0] == 'S' && n >= 2) {
+    sportId = c[1];
+  } else if (c[0] == 'N') {
+    int m = 0;
+    for (int i = 1; i < n && m < 19; i++)
+      if (c[i] >= 32 && c[i] < 127) strokeText[m++] = (char)c[i];
+    strokeText[m] = 0;
   } else if (c[0] == 'B') M5.Speaker.tone(2200, 150);
   cmdLen = 0;
 }
@@ -298,6 +312,8 @@ void finishSwing() {
     if (verdict != 0 && (fbWhat & 1)) mistakeTone(verdict);
   }
 
+  resultVerdict = verdict;
+  resultAt = millis();
   swingId++;
   uint8_t flags = (clipped ? 1 : 0) | (shadowMode ? 2 : 0) |
                   (abs(capture[PRE].v[7]) > 700 ? 4 : 0);   // arm near vertical
@@ -384,16 +400,185 @@ void sendLive(const Sample &s) {
   }
 }
 
+// ---------- screen ----------
+// 240 x 135 landscape. All drawing goes to a memory copy first, then to the display,
+// so nothing flickers. The screen is only redrawn when the arm is nearly still,
+// because drawing takes a few milliseconds that the swing sampling needs.
+const int SCREEN_ROTATION = 1;                      // 1 = landscape; try 3 if upside down
+constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
+  return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+}
+const uint16_t COL_BG = rgb(11, 18, 32), COL_PANEL = rgb(24, 35, 55),
+               COL_TRACK = rgb(44, 58, 82), COL_BAND = rgb(86, 104, 140),
+               COL_TEXT = rgb(240, 244, 250), COL_MUTED = rgb(138, 148, 166),
+               COL_BRAND = rgb(242, 107, 29), COL_GOOD = rgb(46, 204, 113),
+               COL_BAD = rgb(231, 76, 60), COL_FLEX = rgb(242, 107, 29),
+               COL_DEV = rgb(45, 212, 191), COL_ROT = rgb(96, 165, 250);
+
+M5Canvas screen(&M5.Display);
+int textAlign = 0;                                  // 0 left, 1 centre, 2 right
+
+// Draws text with its vertical middle at y.
+void put(const char *t, int x, int y) {
+  int w = screen.textWidth(t);
+  int px = textAlign == 0 ? x : (textAlign == 1 ? x - w / 2 : x - w);
+  screen.drawString(t, px, y - screen.fontHeight() / 2);
+}
+
+void drawBattery(int x, int y, int level) {
+  uint16_t c = level > 30 ? COL_GOOD : (level > 15 ? COL_BRAND : COL_BAD);
+  screen.drawRoundRect(x, y, 24, 12, 2, COL_TEXT);
+  screen.fillRect(x + 24, y + 3, 2, 6, COL_TEXT);
+  int w = level < 0 ? 0 : (level > 100 ? 100 : level);
+  screen.fillRect(x + 2, y + 2, (20 * w) / 100, 8, c);
+}
+
+void drawHeader() {
+  screen.fillRect(0, 0, 240, 24, COL_PANEL);
+  screen.setFont(&fonts::FreeSansBold9pt7b);
+  textAlign = 0;
+  screen.setTextColor(COL_BRAND);
+  put(sportId == 0 ? "PADEL" : (sportId == 1 ? "TENNIS" : "WRIST COACH"), 8, 12);
+  textAlign = 2;
+  screen.setTextColor(connected ? COL_GOOD : COL_MUTED);
+  put("APP", 160, 12);
+  int level = M5.Power.getBatteryLevel();
+  char b[8];
+  if (level < 0) snprintf(b, sizeof(b), "--");
+  else snprintf(b, sizeof(b), "%d%%", level);
+  screen.setFont(&fonts::FreeSans9pt7b);
+  screen.setTextColor(COL_TEXT);
+  put(b, 200, 12);
+  drawBattery(208, 6, level);
+}
+
+void drawBar(int y, const char *label, float value, bool judged, float target, float tol,
+             uint16_t idleColor) {
+  const int cx = 122, half = 54, h = 25;
+  auto px = [&](float deg) {
+    float d = deg > 90 ? 90 : (deg < -90 ? -90 : deg);
+    return cx + (int)(d / 90.0f * half);
+  };
+  screen.setFont(&fonts::FreeSans9pt7b);
+  textAlign = 0;
+  screen.setTextColor(COL_MUTED);
+  put(label, 8, y + h / 2);
+  screen.fillRoundRect(cx - half, y + 8, 2 * half, 9, 4, COL_TRACK);
+  bool inside = true;
+  if (judged) {
+    int a = px(target - tol), z = px(target + tol);
+    screen.fillRect(a, y + 6, z - a + 1, 13, COL_BAND);
+    inside = fabsf(value - target) <= tol;
+  }
+  uint16_t c = judged ? (inside ? COL_GOOD : COL_BAD) : idleColor;
+  int x0 = px(0), x1 = px(value);
+  if (x1 < x0) { int t = x0; x0 = x1; x1 = t; }
+  screen.fillRoundRect(x0 - 1, y + 8, x1 - x0 + 3, 9, 4, c);
+  screen.drawFastVLine(cx, y + 4, 17, COL_TEXT);
+  char b[8];
+  snprintf(b, sizeof(b), "%+d", (int)lroundf(value));
+  screen.setFont(&fonts::FreeSansBold12pt7b);
+  textAlign = 2;
+  screen.setTextColor(judged ? c : COL_TEXT);
+  put(b, 232, y + h / 2);
+}
+
+void drawCard(uint16_t edge, const char *title, const char *l1, const char *l2,
+              const char *l3) {
+  screen.fillRoundRect(8, 30, 224, 74, 8, COL_PANEL);
+  screen.drawRoundRect(8, 30, 224, 74, 8, edge);
+  textAlign = 1;
+  screen.setFont(&fonts::FreeSansBold9pt7b);
+  screen.setTextColor(edge);
+  put(title, 120, 43);
+  screen.setFont(&fonts::FreeSans9pt7b);
+  screen.setTextColor(COL_TEXT);
+  put(l1, 120, 62);
+  put(l2, 120, 78);
+  put(l3, 120, 94);
+}
+
+void drawStatus() {
+  const int y = 108, h = 24;
+  bool fresh = resultAt != 0 && millis() - resultAt < 4000;
+  uint16_t fill = COL_PANEL, fg = COL_TEXT;
+  char left[40];
+  char right[12] = "";
+  if (fresh && resultVerdict == 0) {
+    fill = COL_GOOD;
+    fg = COL_BG;
+    snprintf(left, sizeof(left), "IN RANGE");
+  } else if (fresh && resultVerdict != 255) {
+    fill = COL_BAD;
+    snprintf(left, sizeof(left), "CHECK:");
+    if (resultVerdict & 1) strcat(left, " BEND");
+    if (resultVerdict & 2) strcat(left, " SIDE");
+    if (resultVerdict & 4) strcat(left, " ROT");
+    if (resultVerdict & 8) strcat(left, " TIME");
+  } else if (fresh) {
+    snprintf(left, sizeof(left), "SWING RECORDED");
+  } else {
+    snprintf(left, sizeof(left), "%s", strokeText[0] ? strokeText : "READY");
+    snprintf(right, sizeof(right), "#%u", (unsigned)swingId);
+  }
+  screen.fillRoundRect(8, y, 224, h, 6, fill);
+  textAlign = 0;
+  screen.setFont(fill == COL_PANEL ? &fonts::FreeSans9pt7b : &fonts::FreeSansBold9pt7b);
+  screen.setTextColor(fg);
+  put(left, 16, y + h / 2);
+  if (right[0]) {
+    textAlign = 2;
+    screen.setTextColor(COL_MUTED);
+    put(right, 224, y + h / 2);
+  }
+}
+
+void drawScreen(const Sample &s) {
+  screen.fillSprite(COL_BG);
+  drawHeader();
+  if (sensorError) {
+    drawCard(COL_BAD, "HAND SENSOR LOST", "Check the cable", "between the hand unit", "and the stick");
+  } else if (!zeroed) {
+    drawCard(COL_BRAND, "ZERO THE SENSORS", "Arm flat, palm down", "Wrist straight",
+             "Press the front button");
+  } else {
+    drawBar(28, "FLEX", s.v[0] / 10.0f, (checkMask & 1) != 0, tFlex, tolFlex, COL_FLEX);
+    drawBar(53, "RADIAL", s.v[1] / 10.0f, (checkMask & 2) != 0, tDev, tolDev, COL_DEV);
+    drawBar(78, "PRON", s.v[2] / 10.0f, (checkMask & 4) != 0, tRot, tolRot, COL_ROT);
+  }
+  drawStatus();
+  screen.pushSprite(0, 0);
+}
+
+void drawSplash(const char *title, const char *l1, const char *l2, uint16_t accent) {
+  screen.fillSprite(COL_BG);
+  screen.fillRect(0, 0, 240, 4, accent);
+  textAlign = 1;
+  screen.setFont(&fonts::FreeSansBold12pt7b);
+  screen.setTextColor(accent);
+  put(title, 120, 48);
+  screen.setFont(&fonts::FreeSans9pt7b);
+  screen.setTextColor(COL_TEXT);
+  put(l1, 120, 82);
+  screen.setTextColor(COL_MUTED);
+  put(l2, 120, 104);
+  screen.pushSprite(0, 0);
+}
+
 // ---------- main ----------
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
   M5.Power.setExtOutput(true);                      // power the hand sensor
   M5.Speaker.setVolume(160);
-  M5.Display.setTextSize(2);
-  M5.Display.println("Keep still...");
+  M5.Display.setRotation(SCREEN_ROTATION);
+  if (M5.Display.width() < M5.Display.height())    // make sure it is landscape
+    M5.Display.setRotation((SCREEN_ROTATION + 1) % 4);
+  screen.setColorDepth(16);
+  screen.createSprite(M5.Display.width(), M5.Display.height());
+  drawSplash("WRIST COACH", "Keep the sensors still", "Calibrating...", COL_BRAND);
   if (!startHand()) {
-    M5.Display.println("Hand sensor\nnot found");
+    drawSplash("SENSOR ERROR", "Hand sensor not found", "Check the cable, then reset", COL_BAD);
     while (true) delay(1000);
   }
   measureBias();
@@ -402,7 +587,6 @@ void setup() {
   forearm.q = fromAccel(forearm.a);
   hand.q = fromAccel(hand.a);
   startBluetooth();
-  M5.Display.fillScreen(TFT_BLACK);
   M5.Speaker.tone(1500, 150);
   nextSample = lastUs = micros();
 }
@@ -433,12 +617,8 @@ void loop() {
   sendLive(s);
   sampleNo++;
 
-  if (!pending && s.v[4] < 60 && millis() - lastDraw > 500) {
+  if (!pending && txIndex == -2 && s.v[4] < 60 && millis() - lastDraw > 250) {
     lastDraw = millis();
-    M5.Display.setCursor(0, 8);
-    M5.Display.printf("%s\n%s\n\nSwings %u\nBatt %d%%  \n",
-        connected ? "Phone OK   " : "No phone   ",
-        sensorError ? "CHECK CABLE" : (zeroed ? "Zeroed     " : "Click: zero"),
-        swingId, (int)M5.Power.getBatteryLevel());
+    drawScreen(s);
   }
 }
