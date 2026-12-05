@@ -401,6 +401,29 @@ void transmit() {
   txIndex++;
 }
 
+// Battery percentage from the cell voltage: averaged over ~20 s and only changed in steps,
+// so it does not jump around when Bluetooth or the screen draws current.
+int batteryPercent() {
+  static float mv = 0;
+  static unsigned long t = 0;
+  static int shown = -1;
+  if (shown < 0 || millis() - t >= 1000) {
+    t = millis();
+    float now = (float)M5.Power.getBatteryVoltage();
+    if (now > 2500) mv = (mv == 0) ? now : mv * 0.95f + now * 0.05f;
+    else if (shown < 0) return M5.Power.getBatteryLevel();       // no voltage reading
+    static const float V[] = {3300, 3500, 3600, 3700, 3800, 3900, 4000, 4100, 4200};
+    static const int P[] = {0, 10, 20, 35, 50, 65, 80, 90, 100};
+    int pct = 100;
+    if (mv <= V[0]) pct = 0;
+    else if (mv < V[8])
+      for (int i = 1; i < 9; i++)
+        if (mv < V[i]) { pct = P[i - 1] + (int)((mv - V[i - 1]) * (P[i] - P[i - 1]) / (V[i] - V[i - 1])); break; }
+    if (shown < 0 || abs(pct - shown) >= 3) shown = pct;
+  }
+  return shown;
+}
+
 void sendLive(const Sample &s) {
   if (txIndex != -2) return;
   if (millis() - lastLive >= 100) {
@@ -410,7 +433,7 @@ void sendLive(const Sample &s) {
     put16(p + 1, s.v[0]);
     put16(p + 3, s.v[1]);
     put16(p + 5, s.v[2]);
-    p[7] = M5.Power.getBatteryLevel();
+    p[7] = batteryPercent();
     p[8] = (zeroed ? 1 : 0) | (sensorError ? 2 : 0);
     send(p, 9);
   } else if (millis() - lastRaw >= 500) {           // for checking sensor direction
@@ -467,7 +490,7 @@ void drawHeader() {
   textAlign = 2;
   screen.setTextColor(connected ? COL_GOOD : COL_MUTED);
   put("APP", 160, 12);
-  int level = M5.Power.getBatteryLevel();
+  int level = batteryPercent();
   char b[8];
   if (level < 0) snprintf(b, sizeof(b), "--");
   else snprintf(b, sizeof(b), "%d%%", level);
