@@ -46,7 +46,7 @@ uint8_t tolFlex = 15, tolDev = 15, tolRot = 20, tolSnap = 50, checkMask = 0;
 
 Sample ring[RING], capture[COUNT];
 uint32_t sampleNo = 0, contactNo = 0, lastSwing = 0, lockUntil = 0;
-bool pending = false;
+bool pending = false, impactContact = false;
 float shadowPeak = 0;
 uint32_t shadowPeakNo = 0;
 float lastA[3] = {0, 0, 1};
@@ -334,7 +334,7 @@ void finishSwing() {
   resultVerdict = verdict;
   resultAt = millis();
   swingId++;
-  uint8_t flags = (clipped ? 1 : 0) | (shadowMode ? 2 : 0) |
+  uint8_t flags = (clipped ? 1 : 0) | (impactContact ? 0 : 2) |
                   (abs(capture[PRE].v[7]) > 700 ? 4 : 0);   // arm near vertical
   header[0] = 2;
   put16(header + 1, swingId);
@@ -363,15 +363,21 @@ void detectSwing(const Sample &s) {
   }
   if (txIndex != -2 || millis() < lockUntil || sampleNo < (uint32_t)RING) return;
 
-  if (!shadowMode) {                                // contact = sudden shock
-    if (sampleNo - lastSwing < 30 && sqrtf(jerk) > impactJerk) { contactNo = sampleNo; pending = true; }
-  } else {                                          // practice swing: fastest moment
-    if (speed > shadowPeak) { shadowPeak = speed; shadowPeakNo = sampleNo; }
-    if (shadowPeak > 350 && speed < 0.6f * shadowPeak && sampleNo - shadowPeakNo > 6) {
-      if (sampleNo - shadowPeakNo < (uint32_t)POST) { contactNo = shadowPeakNo; pending = true; }
-      shadowPeak = 0;
-    } else if (speed < 100) shadowPeak = 0;
+  // Every swing is recorded. A sudden shock soon after fast movement is a ball hit and
+  // becomes the contact moment. Without a shock, the fastest moment of the swing is used
+  // (a practice swing). "Practice only" mode ignores shocks.
+  if (!shadowMode && sampleNo - lastSwing < 30 && sqrtf(jerk) > impactJerk) {
+    contactNo = sampleNo; pending = true; impactContact = true;
+    shadowPeak = 0;
+    return;
   }
+  if (speed > shadowPeak) { shadowPeak = speed; shadowPeakNo = sampleNo; }
+  if (shadowPeak > 300 && speed < 0.6f * shadowPeak && sampleNo - shadowPeakNo > 6) {
+    if (sampleNo - shadowPeakNo < (uint32_t)POST) {
+      contactNo = shadowPeakNo; pending = true; impactContact = false;
+    }
+    shadowPeak = 0;
+  } else if (speed < 100) shadowPeak = 0;
 }
 
 void transmit() {

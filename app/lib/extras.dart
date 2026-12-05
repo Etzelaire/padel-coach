@@ -514,3 +514,258 @@ class AboutPage extends StatelessWidget {
         Text('Use initials only and get consent before saving a child’s data.'),
       ]);
 }
+
+// ---------- recorded banner ----------
+class SwingBanner extends StatelessWidget {
+  final AppState app;
+  const SwingBanner(this.app, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final sw = app.last!;
+    final judged = sw.verdict != 255;
+    final good = sw.verdict == 0;
+    final color = !judged ? Colors.blueGrey : (good ? Colors.green : Colors.redAccent);
+    final label = !judged
+        ? 'NOT JUDGED (no target set)'
+        : (good ? 'IN RANGE' : 'OUTSIDE: ${sw.result}');
+    final t = sw.time;
+    String two(int n) => n.toString().padLeft(2, '0');
+    final kind = sw.flags & 2 != 0 ? 'practice swing (no ball)' : 'ball hit';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.check_circle, color: Colors.green),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('Swing ${app.swingCount} recorded and saved',
+                  style: const TextStyle(fontSize: 18)),
+            ),
+          ]),
+          Text('${strokeName(sw.stroke)} · $kind · ${two(t.hour)}:${two(t.minute)}:${two(t.second)}'),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(8)),
+            child: Text(label,
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+// ---------- range image ----------
+const _gold = Color(0xFFFFC107);
+
+class RangeCard extends StatelessWidget {
+  final List<Sample> s;
+  final int contact;
+  final Target? target;
+  const RangeCard(this.s, this.contact, this.target, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    if (s.isEmpty) return const SizedBox.shrink();
+    final i0 = (contact - 60).clamp(0, s.length - 1);
+    final i1 = (contact + 25).clamp(0, s.length - 1);
+    final w = s.sublist(i0, i1 + 1);
+    final c = s[contact.clamp(0, s.length - 1)];
+    final t = target;
+
+    double lo(Iterable<double> v) => v.reduce((a, b) => a < b ? a : b);
+    double hi(Iterable<double> v) => v.reduce((a, b) => a > b ? a : b);
+    final rows = <_Row>[
+      _Row('Bend', Colors.orange, w.map((e) => e.flex).toList(), c.flex,
+          t != null && t.useFlex ? t.flex : null, t?.tolFlex),
+      _Row('Side tilt', Colors.greenAccent, w.map((e) => e.dev).toList(), c.dev,
+          t != null && t.useDev ? t.dev : null, t?.tolDev),
+      _Row('Twist', Colors.lightBlueAccent, w.map((e) => e.rot).toList(), c.rot,
+          t != null && t.useRot ? t.rot : null, t?.tolRot),
+    ];
+    var ext = 40.0;
+    for (final r in rows) {
+      ext = [ext, lo(r.values).abs(), hi(r.values).abs(),
+          if (r.center != null) r.center!.abs() + r.tol!].reduce((a, b) => a > b ? a : b);
+    }
+    ext = ((ext / 10).ceil() * 10).clamp(40, 120).toDouble();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Where the wrist moved', style: TextStyle(fontSize: 18)),
+          Text(t == null
+              ? 'No golden zone yet. Record a target to see it.'
+              : 'Gold = your preferred zone. Green dot = contact inside it, red = outside.'),
+          const SizedBox(height: 8),
+          Center(
+            child: AspectRatio(
+              aspectRatio: 1.15,
+              child: CustomPaint(
+                size: Size.infinite,
+                painter: _PathPainter(w, w.indexOf(c) < 0 ? w.length - 1 : w.indexOf(c), c, t, ext),
+              ),
+            ),
+          ),
+          const Text('Horizontal: bend. Vertical: side tilt. Line fades in from the start; '
+              'white ring = start.',
+              style: TextStyle(fontSize: 12)),
+          const SizedBox(height: 8),
+          for (final r in rows) ...[
+            Text(r.summary()),
+            SizedBox(
+              height: 38,
+              child: CustomPaint(size: Size.infinite, painter: _BarPainter(r, ext)),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+class _Row {
+  final String name;
+  final Color color;
+  final List<double> values;
+  final double contact;
+  final double? center, tol;
+  _Row(this.name, this.color, this.values, this.contact, this.center, this.tol);
+  double get min => values.reduce((a, b) => a < b ? a : b);
+  double get max => values.reduce((a, b) => a > b ? a : b);
+  bool get hasZone => center != null && tol != null;
+  bool get contactIn => hasZone && (contact - center!).abs() <= tol!;
+  bool get allIn => hasZone && min >= center! - tol! && max <= center! + tol!;
+  String summary() {
+    final base = '$name: moved ${min.round()}° to ${max.round()}°, contact ${contact.round()}°';
+    if (!hasZone) return base;
+    final zone = '${(center! - tol!).round()}° to ${(center! + tol!).round()}°';
+    final verdict = contactIn
+        ? (allIn ? 'inside the golden zone all the way' : 'contact inside, path partly outside')
+        : 'contact OUTSIDE the golden zone';
+    return '$base. Golden $zone: $verdict';
+  }
+}
+
+class _BarPainter extends CustomPainter {
+  final _Row r;
+  final double ext;
+  _BarPainter(this.r, this.ext);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    double x(double v) => (v + ext) / (2 * ext) * size.width;
+    final mid = size.height / 2;
+    final track = Paint()..color = Colors.white12;
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTRB(0, mid - 3, size.width, mid + 3),
+            const Radius.circular(3)),
+        track);
+    if (r.hasZone) {
+      canvas.drawRect(
+          Rect.fromLTRB(x(r.center! - r.tol!), mid - 14, x(r.center! + r.tol!), mid + 14),
+          Paint()..color = _gold.withOpacity(0.35));
+      final edge = Paint()
+        ..color = _gold
+        ..strokeWidth = 2;
+      canvas.drawLine(Offset(x(r.center! - r.tol!), mid - 14), Offset(x(r.center! - r.tol!), mid + 14), edge);
+      canvas.drawLine(Offset(x(r.center! + r.tol!), mid - 14), Offset(x(r.center! + r.tol!), mid + 14), edge);
+    }
+    final moved = !r.hasZone
+        ? r.color
+        : (r.allIn ? Colors.green : (r.contactIn ? Colors.amber : Colors.redAccent));
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTRB(x(r.min), mid - 6, x(r.max).clamp(x(r.min) + 3, size.width).toDouble(), mid + 6),
+            const Radius.circular(6)),
+        Paint()..color = moved);
+    canvas.drawLine(Offset(x(0), mid - 16), Offset(x(0), mid + 16),
+        Paint()..color = Colors.white54);
+    canvas.drawCircle(Offset(x(r.contact), mid), 7,
+        Paint()..color = r.hasZone ? (r.contactIn ? Colors.green : Colors.redAccent) : Colors.white);
+    canvas.drawCircle(Offset(x(r.contact), mid), 7,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(covariant _BarPainter old) => true;
+}
+
+class _PathPainter extends CustomPainter {
+  final List<Sample> w;
+  final int ci;
+  final Sample contact;
+  final Target? t;
+  final double ext;
+  _PathPainter(this.w, this.ci, this.contact, this.t, this.ext);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final side = size.shortestSide;
+    final ox = (size.width - side) / 2;
+    Offset p(double flex, double dev) => Offset(
+        ox + (flex + ext) / (2 * ext) * side, side - (dev + ext) / (2 * ext) * side);
+    final frame = Rect.fromLTWH(ox, 0, side, side);
+    canvas.drawRect(frame, Paint()..color = Colors.white10);
+    final grid = Paint()
+      ..color = Colors.white24
+      ..strokeWidth = 1;
+    canvas.drawLine(p(-ext, 0), p(ext, 0), grid);
+    canvas.drawLine(p(0, -ext), p(0, ext), grid);
+
+    final tt = t;
+    var inZone = false;
+    if (tt != null && tt.useFlex && tt.useDev) {
+      final a = p(tt.flex - tt.tolFlex, tt.dev + tt.tolDev);
+      final b = p(tt.flex + tt.tolFlex, tt.dev - tt.tolDev);
+      final zone = Rect.fromPoints(a, b);
+      canvas.drawRect(zone, Paint()..color = _gold.withOpacity(0.3));
+      canvas.drawRect(
+          zone,
+          Paint()
+            ..color = _gold
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.5);
+      inZone = (contact.flex - tt.flex).abs() <= tt.tolFlex &&
+          (contact.dev - tt.dev).abs() <= tt.tolDev;
+    }
+    for (var i = 1; i < w.length; i++) {
+      final f = i / w.length;
+      canvas.drawLine(
+          p(w[i - 1].flex, w[i - 1].dev),
+          p(w[i].flex, w[i].dev),
+          Paint()
+            ..color = Colors.white.withOpacity(0.2 + 0.8 * f)
+            ..strokeWidth = 3
+            ..strokeCap = StrokeCap.round);
+    }
+    canvas.drawCircle(
+        p(w.first.flex, w.first.dev),
+        6,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+    final cp = p(contact.flex, contact.dev);
+    canvas.drawCircle(cp, 9,
+        Paint()..color = tt == null ? Colors.white : (inZone ? Colors.green : Colors.redAccent));
+    canvas.drawCircle(
+        cp,
+        9,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PathPainter old) => true;
+}

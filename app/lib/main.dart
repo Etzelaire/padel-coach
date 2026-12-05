@@ -24,6 +24,8 @@ class AppState extends ChangeNotifier {
   String? recording; // 'own' or 'pro'
   final List<Map<String, double>> _recorded = [];
   Swing? last;
+  int swingCount = 0;
+  DateTime? lastAt;
   List<Sample> lastSamples = [];
   int lastContact = 0;
   String message = '';
@@ -143,15 +145,12 @@ class AppState extends ChangeNotifier {
       });
 
   Future<void> _swing(RawSwing r) async {
-    if (!device.zeroed) {
-      message = 'Swing ignored: press Zero first';
-      notifyListeners();
-      return;
-    }
     final id = DateTime.now().millisecondsSinceEpoch.toString();
     final swing = Swing(id, profile.id, stroke, DateTime.now(), r.verdict, r.flags,
         computeMetrics(r.samples, r.contact, r.snapMs));
     last = swing;
+    swingCount++;
+    lastAt = swing.time;
     lastSamples = r.samples;
     lastContact = r.contact;
     store.swings.add(swing);
@@ -277,6 +276,7 @@ class PracticePage extends StatelessWidget {
         child: Text(d.connected ? 'Connected · battery ${d.battery}%' : 'Connect'),
       ),
       Text(d.sensorError ? 'Check the hand sensor cable' : d.status),
+      if (app.last != null) SwingBanner(app),
       const SizedBox(height: 12),
       Row(children: [
         angle('Bend', d.flex, Colors.orange),
@@ -333,7 +333,8 @@ class PracticePage extends StatelessWidget {
         onSelectionChanged: (v) => app.change(() => app.feedbackWhen = v.first),
       ),
       SwitchListTile(
-        title: const Text('Practice swings (no ball)'),
+        title: const Text('Practice only (ignore ball impacts)'),
+        subtitle: const Text('Off: every swing is recorded, with or without a ball.'),
         value: app.practiceSwings,
         onChanged: (v) => app.change(() => app.practiceSwings = v),
       ),
@@ -374,13 +375,16 @@ class PracticePage extends StatelessWidget {
       Text(app.message),
       if (app.last != null) ...[
         const Divider(),
-        Text('Last swing: ${app.last!.result}',
-            style: const TextStyle(fontSize: 22)),
         if (app.last!.flags & 1 != 0)
           const Text('Warning: a sensor reached its limit; values may be too low.'),
         if (app.last!.flags & 4 != 0)
-          const Text('Warning: arm near vertical; rotation angle is unreliable.'),
-        const Text('Orange flexion, green radial, blue pronation (±90°), '
+          const Text('Warning: arm near vertical; twist angle is unreliable.'),
+        if (!d.zeroed)
+          const Text('Warning: not zeroed, so the angles are only rough. Press Zero first.'),
+        const SizedBox(height: 8),
+        RangeCard(app.lastSamples, app.lastContact, app.target),
+        const SizedBox(height: 8),
+        const Text('Orange bend, green side tilt, blue twist (±90°), '
             'white hand speed. Shaded: forward swing.'),
         SizedBox(
           height: 200,
