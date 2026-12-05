@@ -12,6 +12,7 @@ dependencies:
   universal_ble: ^3.4.1
   path_provider: ^2.1.0
   share_plus: ^11.0.0
+  http: ^1.2.0
 
 flutter:
   uses-material-design: true

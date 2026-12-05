@@ -9,15 +9,20 @@ from pathlib import Path
 def android():
     path = Path("android/app/src/main/AndroidManifest.xml")
     text = path.read_text()
-    if "BLUETOOTH_SCAN" in text:
-        return
-    permissions = """
+    permissions = ""
+    if "BLUETOOTH_SCAN" not in text:
+        permissions += """
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
 """
+    if "android.permission.INTERNET" not in text:
+        permissions += """    <uses-permission android:name="android.permission.INTERNET" />
+"""
+    if not permissions:
+        return
     if "<application" not in text:
         sys.exit("AndroidManifest.xml has no <application> tag")
     text = text.replace("<application", permissions + "    <application", 1)

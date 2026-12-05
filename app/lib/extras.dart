@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'data.dart';
+import 'account.dart';
 import 'main.dart';
 
 void openPage(BuildContext context, AppState app, String title, Widget Function() body) {
@@ -439,6 +440,15 @@ class MorePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListView(children: [
+        ListTile(
+          leading: const Icon(Icons.account_circle),
+          title: Text(app.account.signedIn ? 'Account: ${app.account.name}' : 'Sign in or create account'),
+          subtitle: Text(app.account.signedIn
+              ? (app.account.message.isEmpty ? 'Tap to sync, share a code, or sign out' : app.account.message)
+              : 'Keep your swings safe and see them over time'),
+          onTap: () => openPage(context, app, 'Account', () => AccountPage(app)),
+        ),
+        const Divider(),
         const ListTile(title: Text('Working now')),
         ListTile(
           leading: const Icon(Icons.sensors),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'data.dart';
+import 'account.dart';
 import 'device.dart';
 import 'extras.dart';
 
@@ -9,12 +10,16 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final store = Store();
   await store.load();
-  runApp(PadelApp(AppState(store)));
+  final app = AppState(store);
+  await app.account.load();
+  if (app.account.signedIn) app.account.sync();
+  runApp(PadelApp(app));
 }
 
 class AppState extends ChangeNotifier {
   final Store store;
   final Device device = Device();
+  late final Account account = Account(store);
   late Profile profile;
   String stroke = 'Vibora';
   int feedbackWhat = 3; // 1 mistakes, 2 good, 3 both
@@ -38,8 +43,20 @@ class AppState extends ChangeNotifier {
     final keys = strokeKeys(store.sport);
     stroke = keys.contains('Vibora') ? 'Vibora' : keys.first;
     device.addListener(notifyListeners);
+    account.addListener(notifyListeners);
     device.onConnected = push;
     device.onSwing = _swing;
+  }
+
+  /// Called after signing in or out, so the screens match the data on the phone.
+  void afterAccountChange() {
+    profile = store.profiles.first;
+    final keys = strokeKeys(store.sport);
+    stroke = keys.contains(stroke) ? stroke : keys.first;
+    last = null;
+    lastSamples = [];
+    notifyListeners();
+    push();
   }
 
   String get sport => store.sport;
@@ -198,6 +215,7 @@ class AppState extends ChangeNotifier {
     await store.save();
     notifyListeners();
     if (finished) await push();
+    if (account.signedIn) account.sync();
   }
 }
 
@@ -229,7 +247,11 @@ class _HomeState extends State<Home> {
     final app = widget.app;
     return ListenableBuilder(
       listenable: app,
-      builder: (context, _) => Scaffold(
+      builder: (context, _) => (app.account.loaded && !app.account.signedIn && !app.account.skipped)
+          ? Scaffold(
+              appBar: AppBar(title: const Text('Padel Wrist')),
+              body: AccountPage(app, gate: true))
+          : Scaffold(
         appBar: AppBar(
             title: Text('${sportLabel[app.sport]} · ${app.profile.initials}')),
         body: [

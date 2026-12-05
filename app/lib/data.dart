@@ -368,6 +368,71 @@ class Store {
     await File('${_dir.path}/swings/$id.csv').writeAsString(rows.toString());
   }
 
+
+  // ---- account sync helpers ----
+  Map<String, dynamic> stateJson() => {
+        'profiles': profiles.map((p) => p.toJson()).toList(),
+        'targets': targets.map((k, v) => MapEntry(k, v.toJson())),
+        'usePro': usePro.toList(),
+        'drills': drills.map((d) => d.toJson()).toList(),
+      };
+
+  /// Adds what the account has and this phone lacks. Nothing local is overwritten.
+  void mergeState(Map<String, dynamic> r) {
+    final rp = r['profiles'];
+    if (rp is List) {
+      for (final raw in rp) {
+        final p = Profile.fromJson(raw as Map<String, dynamic>);
+        final i = profiles.indexWhere((x) => x.id == p.id);
+        if (i < 0) {
+          profiles.add(p);
+        } else if (profiles[i].initials == 'P1' && !profiles[i].leftHanded &&
+            !swings.any((s) => s.profileId == p.id)) {
+          profiles[i] = p; // the untouched default profile takes the account's
+        }
+      }
+    }
+    final rt = r['targets'];
+    if (rt is Map) {
+      rt.forEach((k, v) {
+        targets.putIfAbsent(k as String, () => Target.fromJson(v as Map<String, dynamic>));
+      });
+    }
+    final ru = r['usePro'];
+    if (ru is List) usePro.addAll(ru.cast<String>());
+    final rd = r['drills'];
+    if (rd is List) {
+      for (final raw in rd) {
+        final d = Drill.fromJson(raw as Map<String, dynamic>);
+        if (!drills.any((x) => x.id == d.id)) drills.add(d);
+      }
+    }
+  }
+
+  Future<String> readSamples(String id) async {
+    final f = File('${_dir.path}/swings/$id.csv');
+    return await f.exists() ? await f.readAsString() : '';
+  }
+
+  Future<void> writeSamples(String id, String csv) =>
+      File('${_dir.path}/swings/$id.csv').writeAsString(csv);
+
+  /// Removes everything on this phone (used when signing out).
+  Future<void> clearAll() async {
+    final d = Directory('${_dir.path}/swings');
+    if (await d.exists()) await d.delete(recursive: true);
+    await d.create(recursive: true);
+    swings.clear();
+    targets.clear();
+    usePro.clear();
+    drills.clear();
+    profiles
+      ..clear()
+      ..add(Profile('p1', 'P1', false));
+    sport = 'padel';
+    await save();
+  }
+
   Future<void> deleteProfile(Profile p) async {
     for (final s in swings.where((s) => s.profileId == p.id)) {
       final f = File('${_dir.path}/swings/${s.id}.csv');
