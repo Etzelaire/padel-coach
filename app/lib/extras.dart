@@ -442,7 +442,7 @@ class ReferencePage extends StatelessWidget {
         title: Text(p?.title ?? strokeName(key)),
         content: SingleChildScrollView(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            StrokeSequence(strokeName(key)),
+            StrokeSequence(strokeName(key), padel: !key.startsWith('tennis:')),
             if (p != null) ...[
             const Divider(),
             Text(p.evidenceLabel, style: const TextStyle(fontWeight: FontWeight.bold)),

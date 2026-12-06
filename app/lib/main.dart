@@ -254,9 +254,23 @@ class _HomeState extends State<Home> {
           ? Scaffold(
               appBar: AppBar(title: const Text('Padel Wrist')),
               body: AccountPage(app, gate: true))
-          : Scaffold(
+          : Theme(
+              data: Theme.of(context).copyWith(
+                colorScheme: ColorScheme.fromSeed(
+                  seedColor: app.sport == 'tennis' ? const Color(0xFF3F8F2F) : const Color(0xFF1F6FEB),
+                  brightness: Theme.of(context).brightness,
+                ),
+              ),
+              child: Scaffold(
         appBar: AppBar(
-            title: Text('${sportLabel[app.sport]} · ${app.profile.initials}')),
+            title: Text('${sportLabel[app.sport]} · ${app.profile.initials}'),
+            bottom: PreferredSize(
+              preferredSize: const Size.fromHeight(56),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: SportSwitch(app),
+              ),
+            )),
         body: [
           PracticePage(app),
           DrillsPage(app, () => setState(() => tab = 0)),
@@ -275,9 +289,37 @@ class _HomeState extends State<Home> {
             NavigationDestination(icon: Icon(Icons.more_horiz), label: 'More'),
           ],
         ),
-      ),
+      )),
     );
   }
+}
+
+/// The one switch between padel and tennis. Everything in the app follows it: strokes,
+/// targets and presets, swing history, drills, pictures and the stick's detection.
+class SportSwitch extends StatelessWidget {
+  final AppState app;
+  const SportSwitch(this.app, {super.key});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<String>(
+          showSelectedIcon: true,
+          style: SegmentedButton.styleFrom(
+            textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          segments: [
+            for (final s in sports)
+              ButtonSegment<String>(
+                value: s,
+                icon: Icon(s == 'tennis' ? Icons.sports_tennis : Icons.sports_baseball),
+                label: Text(sportLabel[s]!),
+              ),
+          ],
+          selected: {app.sport},
+          onSelectionChanged: app.recording != null ? null : (v) => app.setSport(v.first),
+        ),
+      );
 }
 
 class PracticePage extends StatelessWidget {
@@ -325,13 +367,9 @@ class PracticePage extends StatelessWidget {
           'fingers pointing straight along the forearm, no movement.',
           style: TextStyle(fontSize: 12)),
       const SizedBox(height: 12),
-      SegmentedButton<String>(
-        segments: [
-          for (final s in sports) ButtonSegment<String>(value: s, label: Text(sportLabel[s]!)),
-        ],
-        selected: {app.sport},
-        onSelectionChanged: app.recording != null ? null : (v) => app.setSport(v.first),
-      ),
+      if (app.recording != null)
+        const Text('Finish recording before switching between padel and tennis.',
+            style: TextStyle(fontSize: 12)),
       DropdownButton<String>(
         isExpanded: true,
         value: app.stroke,
