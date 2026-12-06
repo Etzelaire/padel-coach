@@ -676,7 +676,7 @@ class SwingBanner extends StatelessWidget {
     final color = !judged ? Colors.blueGrey : (good ? Colors.green : Colors.redAccent);
     final label = !judged
         ? 'NOT JUDGED (no target set)'
-        : (good ? 'IN RANGE' : 'OUTSIDE: ${sw.result}');
+        : (good ? 'IN THE GREEN ZONE' : 'OUTSIDE THE ZONE');
     final t = sw.time;
     String two(int n) => n.toString().padLeft(2, '0');
     final kind = sw.flags & 2 != 0 ? 'practice swing (no ball)' : 'ball hit';

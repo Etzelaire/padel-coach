@@ -5,6 +5,7 @@ import 'data.dart';
 import 'account.dart';
 import 'device.dart';
 import 'extras.dart';
+import 'simple.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -293,6 +294,11 @@ class PracticePage extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = app.device;
     final t = app.target;
+    final recentSwings = app.store.swings
+        .where((x) => x.profileId == app.profile.id && x.stroke == app.stroke)
+        .toList()
+        .reversed
+        .toList();
     return ListView(padding: const EdgeInsets.all(16), children: [
       FilledButton(
         onPressed: d.connected || d.busy ? null : d.connect,
@@ -402,6 +408,14 @@ class PracticePage extends StatelessWidget {
         if (!d.zeroed)
           const Text('Warning: not zeroed, so the angles are only rough. Press Zero first.'),
         const SizedBox(height: 8),
+        ResultCard(app.last!, app.target),
+        const SizedBox(height: 8),
+        RecentDots(recentSwings),
+        const SizedBox(height: 8),
+        ExpansionTile(
+          title: const Text('Show technical details'),
+          subtitle: const Text('Graphs and numbers for coaches'),
+          children: [
         RangeCard(app.lastSamples, app.lastContact, app.target),
         const SizedBox(height: 8),
         const Text('Orange bend, green side tilt, blue twist (±90°), '
@@ -417,6 +431,8 @@ class PracticePage extends StatelessWidget {
         PhaseTable(app.lastSamples, app.lastContact),
         const SizedBox(height: 8),
         MetricTable(app.last!.metrics),
+          ],
+        ),
       ],
     ]);
   }
@@ -646,10 +662,11 @@ class HistoryPage extends StatelessWidget {
             ? null
             : (v) => app.change(() => app.stroke = v!),
       ),
-      Text('${mine.length} swings', style: const TextStyle(fontSize: 22)),
+      RecentDots(mine),
+      const SizedBox(height: 8),
+      Text('${mine.length} swings saved', style: const TextStyle(fontSize: 16)),
       if (judged.isNotEmpty)
-        Text('In range: ${(100 * good / judged.length).round()}% '
-            'of ${judged.length} judged'),
+        Text('${(100 * good / judged.length).round()}% of judged swings in the green zone'),
       Builder(
         builder: (context) => FilledButton(
           onPressed: app.store.swings.isEmpty ? null : () => share(context),
@@ -680,10 +697,14 @@ class HistoryPage extends StatelessWidget {
       for (final s in mine.take(50))
         ExpansionTile(
           key: ValueKey(s.id),
-          title: Text(s.result),
+          leading: Icon(s.verdict == 255 ? Icons.help_outline : Icons.circle,
+              color: s.verdict == 255 ? noneColor : levelColor(swingLevel(s))),
+          title: Text(plainResult(s)),
           subtitle: Text(s.time.toString().substring(0, 19)),
           children: [
-            MetricTable(s.metrics),
+            ResultCard(s, app.target),
+            ExpansionTile(
+                title: const Text('Technical numbers'), children: [MetricTable(s.metrics)]),
             TextButton(
               onPressed: () async {
                 await app.store.deleteSwing(s);
