@@ -12,6 +12,7 @@ Future<void> main() async {
   final store = Store();
   await store.load();
   final app = AppState(store);
+  onSpeedUnitChanged = store.save;
   await app.account.load();
   if (app.account.signedIn) app.account.sync();
   runApp(PadelApp(app));
@@ -316,6 +317,13 @@ class PracticePage extends StatelessWidget {
         onPressed: d.connected ? app.zero : null,
         child: Text(d.zeroed ? 'Zero again' : 'Zero (arm flat, palm down)'),
       ),
+      if (d.zeroRefused)
+        const Text('Not zeroed: the arm was not flat or not still. Rest forearm and hand flat '
+            'on a table, palm down, fingers straight, then try again.',
+            style: TextStyle(color: offColor)),
+      const Text('Zero position, always the same: forearm and hand flat on a table, palm down, '
+          'fingers pointing straight along the forearm, no movement.',
+          style: TextStyle(fontSize: 12)),
       const SizedBox(height: 12),
       SegmentedButton<String>(
         segments: [
@@ -498,17 +506,159 @@ class PracticePage extends StatelessWidget {
   }
 }
 
+/// How each number is grouped and drawn: group, the value at the end of the bar,
+/// and whether the bar runs both ways from the middle.
+const _metricLook = {
+  'peakForearm': ['Speed', 1500.0, false],
+  'peakHand': ['Speed', 1500.0, false],
+  'wristGain': ['Speed', 700.0, true],
+  'peakPronation': ['Speed', 1000.0, false],
+  'speedAtContact': ['Speed', 1000.0, false],
+  'snapMs': ['Timing', 300.0, true],
+  'peakHandMs': ['Timing', 300.0, true],
+  'forwardMs': ['Timing', 600.0, false],
+  'followMs': ['Timing', 600.0, false],
+  'swingMs': ['Timing', 1000.0, false],
+  'flexAt': ['Wrist position', 90.0, true],
+  'devAt': ['Wrist position', 90.0, true],
+  'rotAt': ['Wrist position', 90.0, true],
+  'flexRange': ['Wrist position', 120.0, false],
+  'devRange': ['Wrist position', 120.0, false],
+  'rotRange': ['Wrist position', 120.0, false],
+  'elevationAt': ['Wrist position', 90.0, true],
+  'impactMs2': ['Impact', 60.0, false],
+};
+
+const _metricHelp = {
+  'peakForearm': 'How fast the forearm turned at its fastest. 360 deg/s is one full turn per second.',
+  'peakHand': 'How fast the hand turned at its fastest (360 deg/s = one full turn per second).',
+  'wristGain': 'Extra hand speed on top of the forearm. More means the wrist added speed.',
+  'peakPronation': 'How fast the forearm twisted (palm turning).',
+  'speedAtContact': 'How fast the hand was turning at the moment of the hit.',
+  'snapMs': 'How long before (-) or after (+) the hit the wrist snap peaked.',
+  'peakHandMs': 'How long before (-) or after (+) the hit the hand was fastest.',
+  'forwardMs': 'Time from the start of the forward swing to the hit.',
+  'followMs': 'Time from the hit to the end of the follow-through.',
+  'swingMs': 'Total swing time, forward swing plus follow-through.',
+  'flexAt': 'Wrist bend at the hit. + toward the palm, - tipped back.',
+  'devAt': 'Side tilt at the hit. + toward the thumb, - toward the little finger.',
+  'rotAt': 'Forearm twist at the hit.',
+  'flexRange': 'How much the wrist bent during the swing.',
+  'devRange': 'How much the wrist tilted sideways during the swing.',
+  'rotRange': 'How much the forearm twisted during the swing.',
+  'elevationAt': 'How high the forearm pointed at the hit (0 is level).',
+  'impactMs2': 'Strength of the shock when the ball was hit. 9.8 m/s² is the pull of gravity, '
+      'so 98 would be ten times gravity.',
+};
+
+/// Set by the app so the choice is saved.
+VoidCallback? onSpeedUnitChanged;
+
 class MetricTable extends StatelessWidget {
   final Map<String, double> values;
-  const MetricTable(this.values, {super.key});
+  final Map<String, double>? spread; // shown as "± spread" when given
+  const MetricTable(this.values, {this.spread, super.key});
+
+  static String format(String key, double v, String unit, {bool turns = false}) {
+    if (unit == 'deg/s' && turns) return '${(v / 360).toStringAsFixed(1)} turns/s';
+    final shown = key == 'impactMs2' ? v.toStringAsFixed(0) : v.round().toString();
+    return '$shown $unit';
+  }
+
   @override
-  Widget build(BuildContext context) => Column(children: [
-        for (final m in metricInfo)
-          Row(children: [
-            Expanded(child: Text(m[1])),
-            Text('${values[m[0]]?.toStringAsFixed(m[0] == 'impactG' ? 1 : 0)} ${m[2]}'),
-          ]),
-      ]);
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+        valueListenable: speedInTurns,
+        builder: (context, turns, _) => _table(context, turns),
+      );
+
+  Widget _table(BuildContext context, bool turns) {
+    final groups = <String>[];
+    for (final m in metricInfo) {
+      final g = _metricLook[m[0]]![0] as String;
+      if (!groups.contains(g)) groups.add(g);
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        const Expanded(child: Text('Show speeds as')),
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: false, label: Text('deg/s')),
+            ButtonSegment(value: true, label: Text('turns/s')),
+          ],
+          selected: {turns},
+          onSelectionChanged: (s) {
+            speedInTurns.value = s.first;
+            onSpeedUnitChanged?.call();
+          },
+        ),
+      ]),
+      for (final g in groups) ...[
+        Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 4),
+          child: Text(g, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        ),
+        for (final m in metricInfo.where((m) => _metricLook[m[0]]![0] == g))
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(m[1], style: const TextStyle(fontSize: 14)),
+              Row(children: [
+                Expanded(
+                  child: values[m[0]] == null
+                      ? const SizedBox()
+                      : _ValueBar(values[m[0]]!, _metricLook[m[0]]![1] as double,
+                          _metricLook[m[0]]![2] as bool),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                    values[m[0]] == null
+                        ? '-'
+                        : format(m[0], values[m[0]]!, m[2], turns: turns) +
+                            (spread?[m[0]] == null ? '' : '  ± ${spread![m[0]]!.round()}'),
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+              ]),
+              Text(_metricHelp[m[0]] ?? '', style: const TextStyle(fontSize: 11)),
+            ]),
+          ),
+      ],
+    ]);
+  }
+}
+
+class _ValueBar extends StatelessWidget {
+  final double value, end;
+  final bool both;
+  const _ValueBar(this.value, this.end, this.both);
+
+  @override
+  Widget build(BuildContext context) {
+    final f = (value / end).clamp(both ? -1.0 : 0.0, 1.0);
+    return SizedBox(
+      height: 10,
+      child: LayoutBuilder(builder: (context, c) {
+        final w = c.maxWidth;
+        final from = both ? w / 2 : 0.0;
+        final to = both ? w / 2 + f * w / 2 : f * w;
+        return Stack(children: [
+          Container(
+              decoration: BoxDecoration(
+                  color: const Color(0x22888888), borderRadius: BorderRadius.circular(5))),
+          Positioned(
+            left: from < to ? from : to,
+            width: (to - from).abs(),
+            top: 0,
+            bottom: 0,
+            child: Container(
+                decoration: BoxDecoration(
+                    color: const Color(0xFF3B82F6), borderRadius: BorderRadius.circular(5))),
+          ),
+          if (both) Positioned(left: w / 2 - 0.5, width: 1, top: 0, bottom: 0,
+              child: const ColoredBox(color: Color(0xFF8A94A0))),
+        ]);
+      }),
+    );
+  }
 }
 
 class SwingPainter extends CustomPainter {
@@ -684,14 +834,13 @@ class HistoryPage extends StatelessWidget {
         TrendCard(mine.reversed.toList()),
         const SizedBox(height: 12),
         const Text('Average ± spread (smaller spread = more consistent)'),
-        for (final m in metricInfo)
-          Row(children: [
-            Expanded(child: Text(m[1])),
-            Text(
-                '${mean(mine.map((s) => s.metrics[m[0]]!).toList()).toStringAsFixed(1)} ± '
-                '${deviation(mine.map((s) => s.metrics[m[0]]!).toList()).toStringAsFixed(1)} '
-                '${m[2]}'),
-          ]),
+        MetricTable(
+          {for (final m in metricInfo) m[0]: mean([for (final s in mine) s.metrics[m[0]] ?? 0.0])},
+          spread: {
+            for (final m in metricInfo)
+              m[0]: deviation([for (final s in mine) s.metrics[m[0]] ?? 0.0])
+          },
+        ),
         const Divider(),
       ],
       for (final s in mine.take(50))
@@ -741,8 +890,9 @@ class SensorPage extends StatelessWidget {
         const SizedBox(height: 12),
         Text(app.device.raw, style: const TextStyle(fontSize: 22)),
         const Divider(),
-        Text('Ball contact sensitivity: ${app.impactG.toStringAsFixed(1)}'),
-        const Text('Raise it if swings without a ball are counted. Lower it if hits are missed.'),
+        Text('Ball contact sensitivity: ${(app.impactG * gravity).toStringAsFixed(0)} m/s²'),
+        const Text('The shock needed to count as a hit (9.8 m/s² is one gravity). Raise it if '
+            'swings without a ball are counted. Lower it if hits are missed.'),
         Slider(
           min: 1,
           max: 8,

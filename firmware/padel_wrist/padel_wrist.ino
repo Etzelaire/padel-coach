@@ -265,7 +265,44 @@ Sample makeSample() {
   return s;
 }
 
+// ONE zero position for everybody: forearm and hand resting flat and level (on a table or
+// the lap), palm down, fingers pointing straight along the forearm, nothing moving. Zero is
+// refused unless gravity shows both sensors lying flat, so every session and every player starts
+// from the same reference. (Gravity cannot show side tilt, so keep the fingers in line with the
+// forearm, for example along a table edge.)
+unsigned long zeroRefusedUntil = 0;
+const char *zeroWhy1 = "", *zeroWhy2 = "";
+float tiltFromLevel(const float a[3]) {
+  float n = length3(a);
+  if (n < 0.5f) return 90;
+  float c = a[2] / n;
+  if (c > 1) c = 1;
+  if (c < -1) c = -1;
+  return acosf(c) * RAD_TO_DEG;
+}
+bool zeroPoseOk() {
+  const float LIMIT = 10.0f;                         // degrees from flat
+  if (stillF < 30 || (!sensorError && stillH < 30)) {
+    zeroWhy1 = "Hold still,"; zeroWhy2 = "then press again";
+    return false;
+  }
+  if (tiltFromLevel(forearm.a) > LIMIT) {
+    zeroWhy1 = "Forearm not flat:"; zeroWhy2 = "rest it palm down";
+    return false;
+  }
+  if (!sensorError && tiltFromLevel(hand.a) > LIMIT) {
+    zeroWhy1 = "Hand not flat:"; zeroWhy2 = "palm down, wrist straight";
+    return false;
+  }
+  return true;
+}
+
 void doZero() {
+  if (!zeroPoseOk()) {
+    zeroRefusedUntil = millis() + 3000;
+    M5.Speaker.tone(300, 300);
+    return;
+  }
   forearm.q = fromAccel(forearm.a);
   hand.q = fromAccel(hand.a);
   zeroRel = mul(conj(forearm.q), hand.q);
@@ -446,7 +483,7 @@ void sendLive(const Sample &s) {
     put16(p + 3, s.v[1]);
     put16(p + 5, s.v[2]);
     p[7] = batteryPercent();
-    p[8] = (zeroed ? 1 : 0) | (sensorError ? 2 : 0);
+    p[8] = (zeroed ? 1 : 0) | (sensorError ? 2 : 0) | (millis() < zeroRefusedUntil ? 4 : 0);
     send(p, 9);
   } else if (millis() - lastRaw >= 500) {           // for checking sensor direction
     lastRaw = millis();
@@ -598,6 +635,8 @@ void drawScreen(const Sample &s) {
   drawHeader();
   if (sensorError) {
     drawCard(COL_BAD, "HAND SENSOR LOST", "Check the cable", "between the hand unit", "and the stick");
+  } else if (millis() < zeroRefusedUntil) {
+    drawCard(COL_BAD, "NOT ZEROED", zeroWhy1, zeroWhy2, "Flat on a table");
   } else if (!zeroed) {
     drawCard(COL_BRAND, "ZERO THE SENSORS", "Arm flat, palm down", "Wrist straight",
              "Press the front button");

@@ -2,6 +2,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 const sports = ['padel', 'tennis'];
@@ -39,6 +40,12 @@ List<String> strokeKeys(String sport) => [
       for (final n in strokesFor(sport)) strokeKey(sport, n),
     ];
 
+/// Hand and forearm speeds can be shown as deg/s or as turns per second (360 deg/s = 1).
+final speedInTurns = ValueNotifier<bool>(false);
+
+/// Standard gravity. The stick measures acceleration in g; the app shows m/s².
+const gravity = 9.80665;
+
 /// key, label, unit
 const metricInfo = [
   ['peakForearm', 'Peak forearm turn speed', 'deg/s'],
@@ -58,7 +65,7 @@ const metricInfo = [
   ['devRange', 'Side tilt range', 'deg'],
   ['rotRange', 'Twist range', 'deg'],
   ['elevationAt', 'Forearm elevation at contact', 'deg'],
-  ['impactG', 'Peak shock near contact', 'g'],
+  ['impactMs2', 'Impact shock (peak acceleration)', 'm/s²'],
 ];
 
 String metricLabel(String key) {
@@ -165,7 +172,7 @@ Map<String, double> computeMetrics(List<Sample> s, int c, int snapMs) {
     'devRange': range(window.map((e) => e.dev)),
     'rotRange': range(window.map((e) => e.rot)),
     'elevationAt': s[c].elevation,
-    'impactG': top(near.map((e) => e.accel)),
+    'impactMs2': top(near.map((e) => e.accel)) * gravity,
   };
 }
 
@@ -247,12 +254,15 @@ class Swing {
         'id': id, 'p': profileId, 's': stroke, 't': time.toIso8601String(),
         'v': verdict, 'f': flags, 'm': metrics,
       };
-  static Swing fromJson(Map<String, dynamic> j) => Swing(
-        j['id'] as String, j['p'] as String, j['s'] as String,
-        DateTime.parse(j['t'] as String), j['v'] as int, j['f'] as int,
-        (j['m'] as Map<String, dynamic>)
-            .map((k, v) => MapEntry(k, (v as num).toDouble())),
-      );
+  static Swing fromJson(Map<String, dynamic> j) {
+    final m = (j['m'] as Map<String, dynamic>)
+        .map((k, v) => MapEntry(k, (v as num).toDouble()));
+    // swings saved by older versions kept the impact in g
+    final oldG = m.remove('impactG');
+    m.putIfAbsent('impactMs2', () => (oldG ?? 0) * gravity);
+    return Swing(j['id'] as String, j['p'] as String, j['s'] as String,
+        DateTime.parse(j['t'] as String), j['v'] as int, j['f'] as int, m);
+  }
 }
 
 class Drill {
@@ -362,6 +372,7 @@ class Store {
       drills..clear()..addAll(d);
       final sp = j['sport'];
       sport = sp is String && sports.contains(sp) ? sp : 'padel';
+      speedInTurns.value = j['turns'] == true;
       return true;
     } catch (_) {
       return false;
@@ -416,6 +427,7 @@ class Store {
       'targets': targets.map((k, v) => MapEntry(k, v.toJson())),
       'usePro': usePro.toList(),
       'sport': sport,
+      'turns': speedInTurns.value,
       'drills': drills.map((d) => d.toJson()).toList(),
     });
     return _queue = _queue.then((_) async {
@@ -544,7 +556,7 @@ class Store {
         'swing_id,player,stroke,time,result,clipped,practice,rotation_unreliable,'
         '${keys.join(',')}\n');
     final raw = StringBuffer('swing_id,ms_from_contact,flex,dev,rot,pronation_speed,'
-        'forearm_speed,hand_speed,accel_g,elevation\n');
+        'forearm_speed,hand_speed,accel_ms2,elevation\n');
     for (final s in list) {
       final name = profiles
           .firstWhere((p) => p.id == s.profileId, orElse: () => Profile('', '?', false))
@@ -554,7 +566,15 @@ class Store {
           '"${s.result}",${s.flags & 1},${(s.flags >> 1) & 1},${(s.flags >> 2) & 1},'
           '${keys.map((k) => s.metrics[k]).join(',')}');
       final f = File('${_dir.path}/swings/${s.id}.csv');
-      if (await f.exists()) raw.write(await f.readAsString());
+      if (await f.exists()) {
+        // samples are stored in g; the export shows m/s²
+        for (final line in (await f.readAsString()).split('\n')) {
+          final c = line.split(',');
+          if (c.length < 10) continue;
+          c[8] = ((double.tryParse(c[8]) ?? 0) * gravity).toStringAsFixed(2);
+          raw.writeln(c.join(','));
+        }
+      }
     }
     final a = File('${_dir.path}/swing_summary.csv');
     final b = File('${_dir.path}/swing_samples.csv');

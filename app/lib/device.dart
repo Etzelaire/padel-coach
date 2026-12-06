@@ -21,7 +21,7 @@ class Device extends ChangeNotifier {
   String status = 'Not connected';
   double flex = 0, dev = 0, rot = 0;
   int battery = 0;
-  bool zeroed = false, sensorError = false;
+  bool zeroed = false, sensorError = false, zeroRefused = false;
   String raw = '-';
 
   void Function()? onConnected;
@@ -132,6 +132,7 @@ class Device extends ChangeNotifier {
       battery = p[7];
       zeroed = p[8] & 1 != 0;
       sensorError = p[8] & 2 != 0;
+      zeroRefused = p[8] & 4 != 0;
       notifyListeners();
     } else if (p[0] == 2 && p.length >= 9) {
       _buffer = List<Sample?>.filled(p[3], null);

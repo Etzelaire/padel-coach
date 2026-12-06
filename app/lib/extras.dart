@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'data.dart';
 import 'presets.dart';
+import 'diagrams.dart';
 import 'account.dart';
 import 'main.dart';
 
@@ -350,6 +351,11 @@ class ReferencePage extends StatelessWidget {
         ]),
         const SizedBox(height: 4),
         const Text(noPresetNote, style: TextStyle(fontSize: 12)),
+        const ExpansionTile(
+          title: Text('What do bend, side tilt and twist mean?'),
+          childrenPadding: EdgeInsets.all(8),
+          children: [WristGuide()],
+        ),
         const Divider(),
         for (final k in strokeKeys(app.sport))
           Builder(builder: (context) {
@@ -369,7 +375,7 @@ class ReferencePage extends StatelessWidget {
                       : TextButton(
                           onPressed: () => confirmPreset(context, p, t != null),
                           child: const Text('Use preset')),
-              onTap: p == null ? null : () => showPresetInfo(context, p),
+              onTap: () => showStrokeInfo(context, k, p),
             );
           }),
       ]);
@@ -429,13 +435,16 @@ class ReferencePage extends StatelessWidget {
     usePreset(p);
   }
 
-  void showPresetInfo(BuildContext context, Preset p) {
+  void showStrokeInfo(BuildContext context, String key, Preset? p) {
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(p.title),
+        title: Text(p?.title ?? strokeName(key)),
         content: SingleChildScrollView(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            StrokeSequence(strokeName(key)),
+            if (p != null) ...[
+            const Divider(),
             Text(p.evidenceLabel, style: const TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             Text(targetText(p.toTarget())),
@@ -443,6 +452,7 @@ class ReferencePage extends StatelessWidget {
             Text(p.note),
             const SizedBox(height: 8),
             Text('Source: ${p.source}\n${p.url}', style: const TextStyle(fontSize: 12)),
+            ],
           ]),
         ),
         actions: [
@@ -653,7 +663,7 @@ class AboutPage extends StatelessWidget {
         SizedBox(height: 12),
         Text('Limits: this is a prototype. The angles have not been checked against a '
             'reference system, so do not treat them as exact. They drift over time, so zero '
-            'often. The hand sensor reads up to 16 g, which hard hits can exceed, and the '
+            'often. The hand sensor reads up to about 157 m/s² (16 g), which hard hits can exceed, and the '
             'swing is then marked as clipped.'),
         SizedBox(height: 12),
         Text('Twist is unreliable when the arm points nearly straight up. Focus metrics '
