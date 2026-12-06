@@ -32,6 +32,7 @@ class Device extends ChangeNotifier {
   List<Sample?> _buffer = [];
   int _contact = 0, _flags = 0, _snap = 0, _verdict = 255;
 
+  Set<String> _seen = {};
   bool get connected => _id != null;
 
   Future<void> connect() async {
@@ -42,15 +43,27 @@ class Device extends ChangeNotifier {
     StreamSubscription<BleDevice>? scan;
     try {
       await UniversalBle.requestPermissions();
+      final power = await UniversalBle.getBluetoothAvailabilityState();
+      if (power != AvailabilityState.poweredOn) {
+        throw const _Problem('Bluetooth is off or not allowed. Switch Bluetooth on and '
+            'allow "Nearby devices" for this app in the phone settings.');
+      }
       final found = Completer<String>();
+      final seen = <String>{};
       scan = UniversalBle.scanStream.listen((d) {
-        if ((d.name ?? '').startsWith('PadelWrist') && !found.isCompleted) {
+        seen.add(d.deviceId);
+        final name = (d.name ?? '');
+        if ((name.startsWith('PadelWrist') || d.services.contains(_service)) &&
+            !found.isCompleted) {
           found.complete(d.deviceId);
         }
       });
+      _seen = seen;
       await UniversalBle.startScan();
       final id = await found.future.timeout(const Duration(seconds: 15));
       await UniversalBle.stopScan();
+      status = 'Found it, connecting...';
+      notifyListeners();
       await UniversalBle.connect(id);
       await UniversalBle.discoverServices(id);
       _values = UniversalBle.characteristicValueStream(id, _data).listen(_receive);
@@ -62,7 +75,15 @@ class Device extends ChangeNotifier {
       status = 'Connected';
       onConnected?.call();
     } catch (e) {
-      status = 'Could not connect. Is Bluetooth on and the device switched on?';
+      if (e is _Problem) {
+        status = e.message;
+      } else if (e is TimeoutException) {
+        status = 'The stick was not found (${_seen.length} other Bluetooth devices '
+            'seen). Check that it is switched on, running the Padel Wrist firmware, and '
+            'not connected to another phone or app. Then try again.';
+      } else {
+        status = 'Found the stick but could not connect: $e';
+      }
       debugPrint('$e');
       try {
         await UniversalBle.stopScan();
@@ -140,4 +161,11 @@ class Device extends ChangeNotifier {
       notifyListeners();
     }
   }
+}
+
+class _Problem implements Exception {
+  final String message;
+  const _Problem(this.message);
+  @override
+  String toString() => message;
 }

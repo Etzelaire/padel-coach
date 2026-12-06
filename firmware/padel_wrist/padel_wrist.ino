@@ -26,6 +26,7 @@ const int RING = 256, PRE = 120, POST = 80, COUNT = PRE + POST;
 struct Quat { float w, x, y, z; };
 struct Sensor {
   float a[3] = {0, 0, 1}, g[3] = {0, 0, 0}, bias[3] = {0, 0, 0};
+  float aPrev[3] = {0, 0, 1}, gMean[3] = {0, 0, 0}, gDev[3] = {0, 0, 0};  // rest detection
   Quat q = {1, 0, 0, 0};
 };
 // flex, dev, rot (0.1 deg), pronation, forearm speed, hand speed (deg/s),
@@ -197,20 +198,31 @@ void fuse(Sensor &s, float dt) {
   s.q = {q.w/m, q.x/m, q.y/m, q.z/m};
 }
 
-// While a sensor is resting its gyro is only noise and zero offset. Keep adjusting the zero
-// offset and ignore the gyro, otherwise the angles creep slowly even when nothing moves.
+// Rest detection and gyro zero offset. A gyro always reads a small offset (a few deg/s, and it
+// changes as the stick warms up). Added up over time that offset makes the angles creep even
+// when nothing moves. So: when a sensor is at rest (gravity steady, gyro reading steady),
+// learn its offset from what it reads and ignore the gyro. Rest is judged from how steady the
+// readings are, NOT from how close they are to zero, so a large offset is still learned.
 unsigned int stillF = 0, stillH = 0;
 void holdStill(Sensor &s, unsigned int &count) {
-  float n = length3(s.g);
   float acc = length3(s.a);
-  if (n < 4.0f && acc > 0.9f && acc < 1.1f) {
+  float jump = fabsf(s.a[0] - s.aPrev[0]) + fabsf(s.a[1] - s.aPrev[1]) + fabsf(s.a[2] - s.aPrev[2]);
+  for (int i = 0; i < 3; i++) s.aPrev[i] = s.a[i];
+  bool still = acc > 0.9f && acc < 1.1f && jump < 0.06f;
+  for (int i = 0; i < 3; i++) {
+    float raw = s.g[i] + s.bias[i];                    // reading before the offset is removed
+    s.gDev[i] += (fabsf(raw - s.gMean[i]) - s.gDev[i]) * 0.05f;
+    s.gMean[i] += (raw - s.gMean[i]) * 0.02f;
+    if (s.gDev[i] > 2.0f || fabsf(raw) > 80.0f) still = false;
+  }
+  if (still) {
     if (count < 1000) count++;
   } else {
     count = 0;
   }
   if (count > 60) {                                    // about 0.3 s of rest
     for (int i = 0; i < 3; i++) {
-      s.bias[i] += s.g[i] * 0.02f;
+      s.bias[i] += (s.gMean[i] - s.bias[i]) * 0.05f;
       s.g[i] = 0;
     }
   }
