@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'data.dart';
+import 'presets.dart';
 import 'account.dart';
 import 'main.dart';
 
@@ -320,11 +321,24 @@ class ReferencePage extends StatelessWidget {
   Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
         Text('Professional reference: ${sportLabel[app.sport]}',
             style: const TextStyle(fontSize: 22)),
-        const Text('Empty on purpose: no professional data is built in. Fill it by '
-            'recording a professional with the sensor (Practice, Record pro reference), '
-            'or fill in the template and import it.'),
+        const Text('A few starting presets are built in (see below). Everything else is '
+            'empty: record a professional with the sensor (Practice, Record pro '
+            'reference), fill in the template and import it, or type values with '
+            '"Edit target". A preset is only a copy, so you can change it freely.'),
         const SizedBox(height: 8),
         Wrap(spacing: 8, children: [
+          Builder(
+            builder: (context) => FilledButton(
+              onPressed: () {
+                final n = applyPresets(app.sport);
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(n == 0
+                        ? 'Nothing to add: those strokes already have a reference'
+                        : 'Added $n presets to empty strokes')));
+              },
+              child: const Text('Add all presets to empty strokes'),
+            ),
+          ),
           Builder(
             builder: (context) => FilledButton.tonal(
               onPressed: () => shareText(context, referenceTemplate(app.sport)),
@@ -334,22 +348,109 @@ class ReferencePage extends StatelessWidget {
           FilledButton.tonal(
               onPressed: () => importDialog(context), child: const Text('Import filled template')),
         ]),
+        const SizedBox(height: 4),
+        const Text(noPresetNote, style: TextStyle(fontSize: 12)),
         const Divider(),
         for (final k in strokeKeys(app.sport))
           Builder(builder: (context) {
             final t = app.store.targets['pro|$k'];
+            final p = presetFor(k);
+            final isPreset = p != null && p.matches(t);
             return ListTile(
               leading: Icon(t == null ? Icons.radio_button_unchecked : Icons.check_circle),
               title: Text(strokeName(k)),
               subtitle: Text(t == null
-                  ? 'Empty'
-                  : 'bend ${t.flex.round()}±${t.tolFlex.round()}, '
-                      'side ${t.dev.round()}±${t.tolDev.round()}, '
-                      'twist ${t.rot.round()}±${t.tolRot.round()}, '
-                      'snap ${t.snap.round()}±${t.tolSnap.round()} ms'),
+                  ? (p == null ? 'Empty' : 'Empty. Preset available: ${p.title}')
+                  : '${isPreset ? 'Preset. ' : ''}${targetText(t)}'),
+              trailing: p == null
+                  ? null
+                  : isPreset
+                      ? const Icon(Icons.verified_outlined)
+                      : TextButton(
+                          onPressed: () => confirmPreset(context, p, t != null),
+                          child: const Text('Use preset')),
+              onTap: p == null ? null : () => showPresetInfo(context, p),
             );
           }),
       ]);
+
+  /// Only the values that are judged.
+  static String targetText(Target t) => [
+        if (t.useFlex) 'bend ${t.flex.round()}±${t.tolFlex.round()}',
+        if (t.useDev) 'side ${t.dev.round()}±${t.tolDev.round()}',
+        if (t.useRot) 'twist ${t.rot.round()}±${t.tolRot.round()}',
+        if (t.useSnap) 'snap ${t.snap.round()}±${t.tolSnap.round()} ms',
+      ].join(', ');
+
+  void usePreset(Preset p) {
+    app.store.targets['pro|${p.key}'] = p.toTarget();
+    app.store.usePro.add(app.ownKeyFor(p.key));
+    app.store.save();
+    app.change(() {});
+  }
+
+  /// Fills reference slots that are still empty. A stroke where the player already has
+  /// their own target keeps using it.
+  int applyPresets(String sport) {
+    var n = 0;
+    for (final p in presets.where((p) => p.sport == sport)) {
+      if (app.store.targets.containsKey('pro|${p.key}')) continue;
+      app.store.targets['pro|${p.key}'] = p.toTarget();
+      if (!app.store.targets.containsKey(app.ownKeyFor(p.key))) {
+        app.store.usePro.add(app.ownKeyFor(p.key));
+      }
+      n++;
+    }
+    if (n > 0) {
+      app.store.save();
+      app.change(() {});
+    }
+    return n;
+  }
+
+  Future<void> confirmPreset(BuildContext context, Preset p, bool replaces) async {
+    if (replaces) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Replace the current reference?'),
+          content: Text('${strokeName(p.key)} already has a reference (recorded, '
+              'imported or typed). The preset will replace it.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false), child: const Text('Keep')),
+            TextButton(
+                onPressed: () => Navigator.pop(context, true), child: const Text('Replace')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    usePreset(p);
+  }
+
+  void showPresetInfo(BuildContext context, Preset p) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(p.title),
+        content: SingleChildScrollView(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(p.evidenceLabel, style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(targetText(p.toTarget())),
+            const SizedBox(height: 8),
+            Text(p.note),
+            const SizedBox(height: 8),
+            Text('Source: ${p.source}\n${p.url}', style: const TextStyle(fontSize: 12)),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
 
   Future<void> importDialog(BuildContext context) async {
     final box = TextEditingController();
@@ -438,6 +539,37 @@ class MorePage extends StatelessWidget {
   final AppState app;
   const MorePage(this.app, {super.key});
 
+  Future<void> restoreBackup(BuildContext context) async {
+    final n = await app.store.snapshotCount();
+    if (!context.mounted) return;
+    if (n == 0) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('No automatic backup yet')));
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Restore the newest daily copy?'),
+        content: const Text('Players, swings and targets on this phone are replaced by '
+            'the newest daily copy. Swings recorded since then are lost from the list.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true), child: const Text('Restore')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final done = await app.store.restoreLatestSnapshot();
+    app.change(() {});
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(done ? 'Restored' : 'The backup could not be read')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListView(children: [
         ListTile(
@@ -459,6 +591,12 @@ class MorePage extends StatelessWidget {
           leading: const Icon(Icons.workspace_premium),
           title: const Text('Professional reference library'),
           onTap: () => openPage(context, app, 'Reference', () => ReferencePage(app)),
+        ),
+        ListTile(
+          leading: const Icon(Icons.history),
+          title: const Text('Restore from automatic backup'),
+          subtitle: const Text('Daily copies are kept on this phone for two weeks'),
+          onTap: () => restoreBackup(context),
         ),
         SwitchListTile(
           secondary: const Icon(Icons.vibration),

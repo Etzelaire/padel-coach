@@ -21,11 +21,14 @@ def android():
     if "android.permission.INTERNET" not in text:
         permissions += """    <uses-permission android:name="android.permission.INTERNET" />
 """
-    if not permissions:
-        return
     if "<application" not in text:
         sys.exit("AndroidManifest.xml has no <application> tag")
-    text = text.replace("<application", permissions + "    <application", 1)
+    if permissions:
+        text = text.replace("<application", permissions + "    <application", 1)
+    # Android Auto Backup: lets Google restore the saved players and swings after a
+    # reinstall or a new phone (when the user has Google backup switched on).
+    if "android:allowBackup" not in text:
+        text = text.replace("<application", '<application android:allowBackup="true"', 1)
     text = text.replace('android:label="padel_coach"', 'android:label="Padel Wrist"')
     path.write_text(text)
 
@@ -39,6 +42,10 @@ def ios():
     info["NSBluetoothPeripheralUsageDescription"] = reason
     info["CFBundleDisplayName"] = "Padel Wrist"
     info["ITSAppUsesNonExemptEncryption"] = False
+    # The Documents folder (where the data lives) is backed up to iCloud by default.
+    # These two make it visible in the Files app so it can be copied out by hand.
+    info["UIFileSharingEnabled"] = True
+    info["LSSupportsOpeningDocumentsInPlace"] = True
     with path.open("wb") as f:
         plistlib.dump(info, f)
 

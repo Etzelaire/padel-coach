@@ -316,29 +316,96 @@ class Store {
   Future<void> load() async {
     _dir = await getApplicationDocumentsDirectory();
     await Directory('${_dir.path}/swings').create(recursive: true);
-    final f = File('${_dir.path}/data.json');
-    if (await f.exists()) {
-      final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      for (final p in j['profiles'] as List) {
-        profiles.add(Profile.fromJson(p as Map<String, dynamic>));
-      }
-      for (final s in j['swings'] as List) {
-        swings.add(Swing.fromJson(s as Map<String, dynamic>));
-      }
-      (j['targets'] as Map<String, dynamic>).forEach((k, v) {
-        targets[k] = Target.fromJson(v as Map<String, dynamic>);
-      });
-      usePro.addAll((j['usePro'] as List).cast<String>());
-      final sp = j['sport'];
-      if (sp is String && sports.contains(sp)) sport = sp;
-      final dr = j['drills'];
-      if (dr is List) {
-        for (final d in dr) {
-          drills.add(Drill.fromJson(d as Map<String, dynamic>));
-        }
+    await Directory('${_dir.path}/backups').create(recursive: true);
+    // Newest good copy wins: the live file, the copy made before the last write, then
+    // the daily snapshots. A damaged file must never stop the app or wipe the data.
+    final candidates = [
+      File('${_dir.path}/data.json'),
+      File('${_dir.path}/data.bak'),
+      ...await _snapshots(),
+    ];
+    for (final f in candidates) {
+      if (await _tryRead(f)) {
+        loadedFrom = f.uri.pathSegments.last;
+        break;
       }
     }
     if (profiles.isEmpty) profiles.add(Profile('p1', 'P1', false));
+  }
+
+  /// Name of the file the data came from (null = nothing to load, a fresh install).
+  String? loadedFrom;
+
+  Future<bool> _tryRead(File f) async {
+    try {
+      if (!await f.exists()) return false;
+      final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      final p = <Profile>[
+        for (final x in j['profiles'] as List) Profile.fromJson(x as Map<String, dynamic>)
+      ];
+      final s = <Swing>[
+        for (final x in j['swings'] as List) Swing.fromJson(x as Map<String, dynamic>)
+      ];
+      final t = (j['targets'] as Map<String, dynamic>)
+          .map((k, v) => MapEntry(k, Target.fromJson(v as Map<String, dynamic>)));
+      final u = (j['usePro'] as List).cast<String>();
+      final dr = j['drills'];
+      final d = <Drill>[
+        if (dr is List)
+          for (final x in dr) Drill.fromJson(x as Map<String, dynamic>)
+      ];
+      // everything parsed: only now replace what is in memory
+      profiles..clear()..addAll(p);
+      swings..clear()..addAll(s);
+      targets..clear()..addAll(t);
+      usePro..clear()..addAll(u);
+      drills..clear()..addAll(d);
+      final sp = j['sport'];
+      sport = sp is String && sports.contains(sp) ? sp : 'padel';
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Daily snapshots, newest first.
+  Future<List<File>> _snapshots() async {
+    final dir = Directory('${_dir.path}/backups');
+    if (!await dir.exists()) return [];
+    final list = await dir
+        .list()
+        .where((e) => e is File && e.path.endsWith('.json'))
+        .cast<File>()
+        .toList();
+    list.sort((a, b) => b.path.compareTo(a.path));
+    return list;
+  }
+
+  /// Goes back to the newest daily snapshot. Returns false when there is none.
+  Future<bool> restoreLatestSnapshot() async {
+    for (final f in await _snapshots()) {
+      if (await _tryRead(f)) {
+        if (profiles.isEmpty) profiles.add(Profile('p1', 'P1', false));
+        await save();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<int> snapshotCount() async => (await _snapshots()).length;
+
+  Future<void> _snapshotToday(String text) async {
+    final n = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final f = File('${_dir.path}/backups/data-${n.year}${two(n.month)}${two(n.day)}.json');
+    if (!await f.exists()) {
+      await f.writeAsString(text, flush: true);
+      final all = await _snapshots();
+      for (final old in all.skip(14)) {
+        await old.delete();
+      }
+    }
   }
 
   Future<void> _queue = Future.value();
@@ -352,9 +419,16 @@ class Store {
       'drills': drills.map((d) => d.toJson()).toList(),
     });
     return _queue = _queue.then((_) async {
-      final tmp = File('${_dir.path}/data.tmp');
-      await tmp.writeAsString(text, flush: true);
-      await tmp.rename('${_dir.path}/data.json');
+      try {
+        final tmp = File('${_dir.path}/data.tmp');
+        final live = File('${_dir.path}/data.json');
+        await tmp.writeAsString(text, flush: true);
+        if (await live.exists()) await live.copy('${_dir.path}/data.bak');
+        await tmp.rename(live.path);
+        await _snapshotToday(text);
+      } catch (_) {
+        // a failed write must not break the app; the next save tries again
+      }
     });
   }
 
@@ -417,8 +491,18 @@ class Store {
   Future<void> writeSamples(String id, String csv) =>
       File('${_dir.path}/swings/$id.csv').writeAsString(csv);
 
+  /// Deletes the safety copies (used when data is meant to disappear).
+  Future<void> _purgeCopies() async {
+    final b = File('${_dir.path}/data.bak');
+    if (await b.exists()) await b.delete();
+    for (final f in await _snapshots()) {
+      await f.delete();
+    }
+  }
+
   /// Removes everything on this phone (used when signing out).
   Future<void> clearAll() async {
+    await _purgeCopies();
     final d = Directory('${_dir.path}/swings');
     if (await d.exists()) await d.delete(recursive: true);
     await d.create(recursive: true);
@@ -434,6 +518,7 @@ class Store {
   }
 
   Future<void> deleteProfile(Profile p) async {
+    await _purgeCopies();
     for (final s in swings.where((s) => s.profileId == p.id)) {
       final f = File('${_dir.path}/swings/${s.id}.csv');
       if (await f.exists()) await f.delete();

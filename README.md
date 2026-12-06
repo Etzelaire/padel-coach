@@ -107,3 +107,24 @@ NOT YET CHECKED
   Built only by Codemagic on request; this version has not been built or run yet.
   Focus metrics and drill templates are starting suggestions, not validated.
   No professional data is included.
+
+
+PRESETS AND DATA SAFETY (added)
+  Presets    More > Professional reference library. A few strokes have a built-in starting
+             reference (tap a stroke to see its source). "Use preset" copies it into the
+             reference slot; you can then change it with "Edit target", replace it by
+             recording a coach, or import a template. Strokes without a preset stay empty on
+             purpose: the literature found has no reliable wrist angles for them.
+             - Tennis forehand: wrist about 30 degrees extended at contact, +/-15
+               (elite IMU study, hand-segment measure).
+               https://doi.org/10.3390/s22031283
+             - Padel and tennis volleys: firm, near-neutral wrist (+/-20). This is a coaching
+               guideline written as numbers, not a measurement.
+               https://www.ltapadel.org.uk/play/padel-tips-and-techniques/volleys/
+  Storage    Data is saved on the phone after every change. The app keeps the copy from before
+             the last write (data.bak) and a daily snapshot for two weeks, and falls back to
+             them if the main file is damaged. More > Restore from automatic backup goes back
+             to the newest snapshot. Android Auto Backup and iCloud can restore the data after
+             a reinstall when the user has them switched on; this is not guaranteed, so keep
+             exporting or syncing to an account. Signing out or deleting a player also deletes
+             their safety copies.

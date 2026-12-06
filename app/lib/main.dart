@@ -106,6 +106,7 @@ class AppState extends ChangeNotifier {
 
   String get ownKey => '${profile.id}|$stroke';
   String get proKey => 'pro|$stroke';
+  String ownKeyFor(String strokeKey) => '${profile.id}|$strokeKey';
   bool get usingPro => store.usePro.contains(ownKey);
   Target? get target => store.targets[usingPro ? proKey : ownKey];
   int get recorded => _recorded.length;
@@ -374,10 +375,7 @@ class PracticePage extends StatelessWidget {
       ),
       Text(t == null
           ? 'No target yet, so swings are recorded but not judged.'
-          : 'Target: flex ${t.flex.round()}±${t.tolFlex.round()}, '
-              'radial ${t.dev.round()}±${t.tolDev.round()}, '
-              'pronation ${t.rot.round()}±${t.tolRot.round()}, '
-              'snap ${t.snap.round()}±${t.tolSnap.round()} ms'),
+          : 'Target: ${ReferencePage.targetText(t)}'),
       Wrap(spacing: 8, children: [
         if (app.recording == null) ...[
           FilledButton.tonal(
