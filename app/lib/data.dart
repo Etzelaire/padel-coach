@@ -321,6 +321,9 @@ class Store {
   final Set<String> usePro = {}; // "<profileId>|<stroke>"
   final List<Drill> drills = [];
   String sport = 'padel';
+  /// Choices that must still be there next time the app opens: selected player and stroke,
+  /// feedback settings, ball sensitivity, vibration.
+  Map<String, dynamic> prefs = {};
   late Directory _dir;
 
   Future<void> load() async {
@@ -373,6 +376,8 @@ class Store {
       final sp = j['sport'];
       sport = sp is String && sports.contains(sp) ? sp : 'padel';
       speedInTurns.value = j['turns'] == true;
+      final pr = j['prefs'];
+      prefs = pr is Map ? Map<String, dynamic>.from(pr) : {};
       return true;
     } catch (_) {
       return false;
@@ -419,17 +424,61 @@ class Store {
     }
   }
 
+  Map<String, dynamic> _snapshot() => {
+        'profiles': profiles.map((p) => p.toJson()).toList(),
+        'swings': swings.map((s) => s.toJson()).toList(),
+        'targets': targets.map((k, v) => MapEntry(k, v.toJson())),
+        'usePro': usePro.toList(),
+        'sport': sport,
+        'turns': speedInTurns.value,
+        'prefs': prefs,
+        'drills': drills.map((d) => d.toJson()).toList(),
+      };
+
+  /// Everything in ONE file the user can keep anywhere on the phone: players, swings,
+  /// targets, drills and every swing's samples. Works for both padel and tennis.
+  Future<Uint8List> backupBytes() async {
+    await _queue; // let a pending save finish first
+    final samples = <String, String>{};
+    for (final s in swings) {
+      final f = File('${_dir.path}/swings/${s.id}.csv');
+      if (await f.exists()) samples[s.id] = await f.readAsString();
+    }
+    return Uint8List.fromList(utf8.encode(jsonEncode({
+      'kind': 'padel-wrist-backup',
+      'version': 1,
+      'saved': DateTime.now().toIso8601String(),
+      'data': _snapshot(),
+      'samples': samples,
+    })));
+  }
+
+  /// Replaces the data on this phone with a backup file. Returns null when it worked,
+  /// otherwise a message. Nothing is changed unless the whole file reads correctly.
+  Future<String?> restoreFromBackup(List<int> bytes) async {
+    try {
+      final j = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+      if (j['kind'] != 'padel-wrist-backup') return 'This is not a backup file from this app.';
+      final tmp = File('${_dir.path}/data.import');
+      await tmp.writeAsString(jsonEncode(j['data']), flush: true);
+      final ok = await _tryRead(tmp);
+      await tmp.delete();
+      if (!ok) return 'The backup file could not be read.';
+      final samples = (j['samples'] as Map<String, dynamic>? ?? {});
+      for (final e in samples.entries) {
+        await File('${_dir.path}/swings/${e.key}.csv').writeAsString(e.value as String);
+      }
+      if (profiles.isEmpty) profiles.add(Profile('p1', 'P1', false));
+      await save();
+      return null;
+    } catch (_) {
+      return 'The backup file could not be read.';
+    }
+  }
+
   Future<void> _queue = Future.value();
   Future<void> save() {
-    final text = jsonEncode({
-      'profiles': profiles.map((p) => p.toJson()).toList(),
-      'swings': swings.map((s) => s.toJson()).toList(),
-      'targets': targets.map((k, v) => MapEntry(k, v.toJson())),
-      'usePro': usePro.toList(),
-      'sport': sport,
-      'turns': speedInTurns.value,
-      'drills': drills.map((d) => d.toJson()).toList(),
-    });
+    final text = jsonEncode(_snapshot());
     return _queue = _queue.then((_) async {
       try {
         final tmp = File('${_dir.path}/data.tmp');
@@ -442,6 +491,27 @@ class Store {
         // a failed write must not break the app; the next save tries again
       }
     });
+  }
+
+  /// Reads a saved swing's samples back (for showing the last swing after the app opens).
+  Future<({List<Sample> samples, int contact})?> loadSamples(String id) async {
+    try {
+      final f = File('${_dir.path}/swings/$id.csv');
+      if (!await f.exists()) return null;
+      final out = <Sample>[];
+      var contact = -1;
+      for (final line in await f.readAsLines()) {
+        final c = line.split(',');
+        if (c.length < 10) continue;
+        double v(int i) => double.parse(c[i]);
+        if (int.parse(c[1]) == 0) contact = out.length;
+        out.add(Sample(v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9)));
+      }
+      if (out.length < 2 || contact < 0) return null;
+      return (samples: out, contact: contact);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> saveSamples(String id, List<Sample> s, int contact) async {

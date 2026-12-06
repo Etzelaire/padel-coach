@@ -1,11 +1,14 @@
 // Extra screens: phases, trends, drills, reference library, reports, and
 // placeholders for features that are not built yet.
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 import 'data.dart';
 import 'presets.dart';
 import 'diagrams.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:path_provider/path_provider.dart';
 import 'account.dart';
 import 'main.dart';
 
@@ -549,6 +552,52 @@ class MorePage extends StatelessWidget {
   final AppState app;
   const MorePage(this.app, {super.key});
 
+  Future<void> saveToPhone(BuildContext context) async {
+    final bytes = await app.store.backupBytes();
+    final d = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final name = 'padel-wrist-backup-${d.year}${two(d.month)}${two(d.day)}.json';
+    final tmp = await getTemporaryDirectory();
+    final file = File('${tmp.path}/$name');
+    await file.writeAsBytes(bytes, flush: true);
+    if (!context.mounted) return;
+    final box = context.findRenderObject() as RenderBox?;
+    // the phone's share sheet has "Save to device / Files / Drive": pick one to keep the file
+    await SharePlus.instance.share(ShareParams(
+      files: [XFile(file.path, mimeType: 'application/json')],
+      subject: name,
+      sharePositionOrigin: box == null ? null : box.localToGlobal(Offset.zero) & box.size,
+    ));
+  }
+
+  Future<void> loadFromPhone(BuildContext context) async {
+    final picked = await openFile();
+    if (picked == null) return;
+    final bytes = await picked.readAsBytes();
+    if (!context.mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Replace everything with this backup?'),
+        content: const Text('All players, swings, targets and drills on this phone are '
+            'replaced by the ones in the file.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true), child: const Text('Replace')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final err = await app.store.restoreFromBackup(bytes);
+    app.change(() {});
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(err ?? 'Backup loaded')));
+    }
+  }
+
   Future<void> restoreBackup(BuildContext context) async {
     final n = await app.store.snapshotCount();
     if (!context.mounted) return;
@@ -601,6 +650,19 @@ class MorePage extends StatelessWidget {
           leading: const Icon(Icons.workspace_premium),
           title: const Text('Professional reference library'),
           onTap: () => openPage(context, app, 'Reference', () => ReferencePage(app)),
+        ),
+        ListTile(
+          leading: const Icon(Icons.save_alt),
+          title: const Text('Save all data to this phone'),
+          subtitle: const Text('Makes one backup file. In the menu that opens choose Save to '
+              'device, Files or Drive. It then survives deleting the app.'),
+          onTap: () => saveToPhone(context),
+        ),
+        ListTile(
+          leading: const Icon(Icons.upload_file),
+          title: const Text('Load a saved backup file'),
+          subtitle: const Text('Brings back everything from a file saved above'),
+          onTap: () => loadFromPhone(context),
         ),
         ListTile(
           leading: const Icon(Icons.history),

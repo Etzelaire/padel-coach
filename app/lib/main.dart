@@ -12,6 +12,7 @@ Future<void> main() async {
   final store = Store();
   await store.load();
   final app = AppState(store);
+  await app.restoreLast();
   onSpeedUnitChanged = store.save;
   await app.account.load();
   if (app.account.signedIn) app.account.sync();
@@ -44,6 +45,16 @@ class AppState extends ChangeNotifier {
     profile = store.profiles.first;
     final keys = strokeKeys(store.sport);
     stroke = keys.contains('Vibora') ? 'Vibora' : keys.first;
+    final pr = store.prefs;
+    profile = store.profiles.firstWhere((p) => p.id == pr['profile'],
+        orElse: () => store.profiles.first);
+    final st = pr['stroke'];
+    if (st is String && keys.contains(st)) stroke = st;
+    feedbackWhat = (pr['feedbackWhat'] as num?)?.toInt() ?? feedbackWhat;
+    feedbackWhen = (pr['feedbackWhen'] as num?)?.toInt() ?? feedbackWhen;
+    practiceSwings = pr['practiceSwings'] == true;
+    phoneHaptic = pr['phoneHaptic'] != false;
+    impactG = (pr['impactG'] as num?)?.toDouble() ?? impactG;
     device.addListener(notifyListeners);
     account.addListener(notifyListeners);
     device.onConnected = push;
@@ -124,8 +135,43 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Map<String, dynamic> _prefsNow() => {
+        'profile': profile.id,
+        'stroke': stroke,
+        'feedbackWhat': feedbackWhat,
+        'feedbackWhen': feedbackWhen,
+        'practiceSwings': practiceSwings,
+        'phoneHaptic': phoneHaptic,
+        'impactG': impactG,
+      };
+
+  /// Keeps the player's choices on the phone, so they are the same next time.
+  void _syncPrefs() {
+    final now = _prefsNow();
+    if (now.toString() == store.prefs.toString()) return;
+    store.prefs = now;
+    store.save();
+  }
+
+  /// After the app opens, shows the newest saved swing of this player and stroke again.
+  Future<void> restoreLast() async {
+    final mine = store.swings
+        .where((s) => s.profileId == profile.id && s.stroke == stroke)
+        .toList();
+    if (mine.isEmpty) return;
+    final s = mine.last;
+    final r = await store.loadSamples(s.id);
+    if (r == null) return;
+    last = s;
+    lastAt = s.time;
+    lastSamples = r.samples;
+    lastContact = r.contact;
+    notifyListeners();
+  }
+
   /// Sends all current settings to the device.
   Future<void> push() async {
+    _syncPrefs();
     final t = recording == null ? target : null;
     List<int> i16(double v) {
       final n = v.round() & 0xFFFF;
