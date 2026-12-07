@@ -5,6 +5,7 @@ import 'data.dart';
 import 'account.dart';
 import 'device.dart';
 import 'extras.dart';
+import 'wrist.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -109,6 +110,23 @@ class AppState extends ChangeNotifier {
   bool get usingPro => store.usePro.contains(ownKey);
   Target? get target => store.targets[usingPro ? proKey : ownKey];
   int get recorded => _recorded.length;
+
+  /// How many of the latest swings of this stroke in a row were inside the target
+  /// for metric m (0 bend, 1 side tilt, 2 twist). Zero when that metric has no target.
+  int streakFor(int m) {
+    final t = target;
+    if (t == null) return 0;
+    final used = [t.useFlex, t.useDev, t.useRot][m];
+    if (!used) return 0;
+    final bit = [1, 2, 4][m];
+    var n = 0;
+    for (final s in store.swings.reversed) {
+      if (s.profileId != profile.id || s.stroke != stroke) continue;
+      if (s.verdict == 255 || (s.verdict & bit) != 0) break;
+      n++;
+    }
+    return n;
+  }
 
   void change(VoidCallback edit) {
     edit();
@@ -300,11 +318,7 @@ class PracticePage extends StatelessWidget {
       Text(d.sensorError ? 'Check the hand sensor cable' : d.status),
       if (app.last != null) SwingBanner(app),
       const SizedBox(height: 12),
-      Row(children: [
-        angle('Bend', d.flex, Colors.orange),
-        angle('Side tilt', d.dev, Colors.greenAccent),
-        angle('Twist', d.rot, Colors.lightBlueAccent),
-      ]),
+      LiveWrist(app),
       OutlinedButton(
         onPressed: d.connected ? app.zero : null,
         child: Text(d.zeroed ? 'Zero again' : 'Zero (arm flat, palm down)'),
@@ -403,6 +417,8 @@ class PracticePage extends StatelessWidget {
           const Text('Warning: arm near vertical; twist angle is unreliable.'),
         if (!d.zeroed)
           const Text('Warning: not zeroed, so the angles are only rough. Press Zero first.'),
+        const SizedBox(height: 8),
+        PhaseCards(app, app.lastSamples, app.lastContact),
         const SizedBox(height: 8),
         RangeCard(app.lastSamples, app.lastContact, app.target),
         const SizedBox(height: 8),
