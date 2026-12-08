@@ -216,6 +216,26 @@ void holdStill(Sensor &s, unsigned int &count) {
   }
 }
 
+// Without a compass the sideways tilt cannot be measured from gravity, so a small error
+// builds up while the wrist moves. When both sensors have rested for a second and the wrist
+// is close to the zero pose, slowly treat the current pose as the neutral one. A deliberate
+// position more than 20 degrees from zero is left alone.
+void bleedRelativeDrift() {
+  if (!zeroed || stillF < 200 || stillH < 200) return;
+  Quat rel = mul(conj(forearm.q), hand.q);
+  Quat d = mul(conj(zeroRel), rel);
+  if (d.w < 0) d = {-d.w, -d.x, -d.y, -d.z};
+  float m = sqrtf(d.x*d.x + d.y*d.y + d.z*d.z);
+  if (2 * atan2f(m, d.w) * RAD_TO_DEG > 20.0f) return;
+  if (zeroRel.w*rel.w + zeroRel.x*rel.x + zeroRel.y*rel.y + zeroRel.z*rel.z < 0)
+    rel = {-rel.w, -rel.x, -rel.y, -rel.z};
+  const float a = 0.002f;                             // about 2.5 s to settle at 200 samples/s
+  Quat n = {zeroRel.w + a*(rel.w - zeroRel.w), zeroRel.x + a*(rel.x - zeroRel.x),
+            zeroRel.y + a*(rel.y - zeroRel.y), zeroRel.z + a*(rel.z - zeroRel.z)};
+  float L = sqrtf(n.w*n.w + n.x*n.x + n.y*n.y + n.z*n.z);
+  if (L > 1e-6f) zeroRel = {n.w/L, n.x/L, n.y/L, n.z/L};
+}
+
 float forearmRoll() {
   Quat q = forearm.q;
   return atan2f(2*(q.w*q.x + q.y*q.z), 1 - 2*(q.x*q.x + q.y*q.y)) * RAD_TO_DEG;
@@ -658,6 +678,7 @@ void loop() {
   if (!sensorError) holdStill(hand, stillH);
   fuse(forearm, dt);
   if (!sensorError) fuse(hand, dt);
+  if (!sensorError) bleedRelativeDrift();
   Sample s = makeSample();
   ring[sampleNo % RING] = s;
   if (!sensorError) {
