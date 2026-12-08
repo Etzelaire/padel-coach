@@ -5,6 +5,7 @@ import 'data.dart';
 import 'account.dart';
 import 'device.dart';
 import 'extras.dart';
+import 'guide.dart';
 import 'wrist.dart';
 
 Future<void> main() async {
@@ -347,6 +348,11 @@ class PracticePage extends StatelessWidget {
       if (app.drill != null)
         Text('Drill: ${app.drill!.title} · ${app.drillDone} of ${app.drill!.reps}',
             style: const TextStyle(fontSize: 18)),
+      StrokeSetupCard(app, () => editTarget(context)),
+      ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: const Text('Feedback and detection settings'),
+        children: [
       const Text('Beep on'),
       SegmentedButton<int>(
         segments: const [
@@ -374,40 +380,8 @@ class PracticePage extends StatelessWidget {
         value: app.practiceSwings,
         onChanged: (v) => app.change(() => app.practiceSwings = v),
       ),
-      const Divider(),
-      SwitchListTile(
-        title: const Text('Use professional reference'),
-        subtitle: Text(app.store.targets.containsKey(app.proKey)
-            ? 'Recorded for ${strokeName(app.stroke)}'
-            : 'None recorded for ${strokeName(app.stroke)}'),
-        value: app.usingPro,
-        onChanged: (v) => app.change(() {
-          v ? app.store.usePro.add(app.ownKey) : app.store.usePro.remove(app.ownKey);
-          app.store.save();
-        }),
+        ],
       ),
-      Text(t == null
-          ? 'No target yet, so swings are recorded but not judged.'
-          : 'Target: flex ${t.flex.round()}±${t.tolFlex.round()}, '
-              'radial ${t.dev.round()}±${t.tolDev.round()}, '
-              'pronation ${t.rot.round()}±${t.tolRot.round()}, '
-              'snap ${t.snap.round()}±${t.tolSnap.round()} ms'),
-      Wrap(spacing: 8, children: [
-        if (app.recording == null) ...[
-          FilledButton.tonal(
-              onPressed: d.connected ? () => app.startRecording('own') : null,
-              child: const Text('Record my target')),
-          FilledButton.tonal(
-              onPressed: d.connected ? () => app.startRecording('pro') : null,
-              child: const Text('Record pro reference')),
-          TextButton(
-              onPressed: () => editTarget(context),
-              child: const Text('Edit target')),
-        ] else
-          TextButton(
-              onPressed: app.cancelRecording,
-              child: Text('Cancel recording (${app.recorded}/5)')),
-      ]),
       Text(app.message),
       if (app.last != null) ...[
         const Divider(),

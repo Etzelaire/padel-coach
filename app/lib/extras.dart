@@ -555,6 +555,10 @@ class SwingBanner extends StatelessWidget {
             ),
           ]),
           Text('${strokeName(sw.stroke)} · $kind · ${two(t.hour)}:${two(t.minute)}:${two(t.second)}'),
+          Text(sw.verdict == 255
+              ? 'No reference for this stroke yet, so it was not compared.'
+              : 'Compared with ${app.usingPro ? 'a pro reference' : 'your own reference'}.',
+              style: const TextStyle(fontSize: 12)),
           const SizedBox(height: 8),
           Container(
             width: double.infinity,
