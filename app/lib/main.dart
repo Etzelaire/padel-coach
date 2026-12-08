@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'data.dart';
 import 'account.dart';
+import 'arm.dart';
 import 'device.dart';
 import 'extras.dart';
 import 'guide.dart';
@@ -391,6 +392,8 @@ class PracticePage extends StatelessWidget {
           const Text('Warning: arm near vertical; twist angle is unreliable.'),
         if (!d.zeroed)
           const Text('Warning: not zeroed, so the angles are only rough. Press Zero first.'),
+        const SizedBox(height: 8),
+        ArmCompare(app.lastSamples, app.lastContact, app.target),
         const SizedBox(height: 8),
         PhaseCards(app, app.lastSamples, app.lastContact),
         const SizedBox(height: 8),

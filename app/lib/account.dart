@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'arm.dart';
 import 'data.dart';
 import 'extras.dart';
 import 'main.dart';
@@ -669,6 +670,8 @@ class _PlayerSwingDetailState extends State<PlayerSwingDetail> {
     if (samples.isEmpty) return const Center(child: Text('No sample data stored for this swing.'));
     return ListView(padding: const EdgeInsets.all(16), children: [
       Text(title, style: const TextStyle(fontSize: 20)),
+      const SizedBox(height: 8),
+      ArmCompare(samples, contact, target),
       const SizedBox(height: 8),
       RangeCard(samples, contact, target),
       const SizedBox(height: 8),
